@@ -1,14 +1,38 @@
 """Main window for DoIP UDS Diagnostic Tool."""
 
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional, List
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QTextCursor, QColor
 
-from ui_mainwindow import Ui_MainWindow
+from .ui_mainwindow import Ui_MainWindow
 
+@dataclass
+class uiData_Config:
+    interface  : str
+    source_ip  : str
+    source_port: int
+    target_ip  : str
+    target_port: int
+    source_addr: int
+    target_addr: int
+    mac_address: str
+
+@dataclass
+class uiData_udsMessage:
+    uds_message     : bytes
+    uds_message_text: str
+
+@dataclass
+class uiData        : 
+    config        : uiData_Config
+    uds_message   : uiData_udsMessage
+    log           : str
+    is_connected  : bool
+    interface_list: List[str]
 
 class MainWindow(QMainWindow):
     """Main application window for DoIP UDS testing."""
@@ -48,6 +72,12 @@ class MainWindow(QMainWindow):
         
         # Add status
         self.statusBar().showMessage("Ready")
+
+        self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
+
+    def _on_test_clicked(self):
+        self.ui.textEdit_log.clear()
+        self.ui.textEdit_log.setPlainText(str(self.get_ui_data()))
         
     def _connect_signals(self):
         """Connect UI signals to slots."""
@@ -124,8 +154,8 @@ class MainWindow(QMainWindow):
             "- UDS message send/receive\n"
             "- Communication logging"
         )
-        
-    def get_config(self) -> Dict[str, any]:
+
+    def get_config(self) -> uiData_Config:
         """
         Get configuration from UI.
         
@@ -194,9 +224,18 @@ class MainWindow(QMainWindow):
         # MAC address (optional)
         config['mac_address'] = self.ui.lineEdit_mac.text().strip()
         
-        return config
+        return uiData_Config(
+            interface   = config['interface'],
+            source_ip   = config['source_ip'],
+            source_port = config['source_port'],
+            target_ip   = config['target_ip'],
+            target_port = config['target_port'],
+            source_addr = config['source_addr'],
+            target_addr = config['target_addr'],
+            mac_address = config['mac_address']
+        )
         
-    def get_uds_message(self) -> bytes:
+    def get_uds_message(self) -> uiData_udsMessage:
         """
         Get UDS message from UI and convert to bytes.
         
@@ -211,18 +250,22 @@ class MainWindow(QMainWindow):
         if not message_text:
             raise ValueError("UDS message is empty")
             
-        # Remove common separators and convert to bytes
-        message_text = message_text.replace(' ', '').replace(',', '').replace('-', '').replace('0x', '')
+        # Normalize separators, keep original text for display
+        hex_str = message_text.replace('0x', '').replace(',', ' ').replace('-', ' ')
+        hex_str = ' '.join(hex_str.split())  # Ensure single space separation
         
         if len(message_text) % 2 != 0:
             raise ValueError("UDS message must have even number of hex characters")
             
         try:
-            message_bytes = bytes.fromhex(message_text)
+            message_bytes = bytes(int(b, 16) for b in hex_str.split())
         except ValueError:
             raise ValueError("UDS message contains invalid hex characters")
             
-        return message_bytes
+        return uiData_udsMessage(
+            uds_message      = message_bytes,
+            uds_message_text = message_text
+        )
         
     def set_network_interfaces(self, interfaces: List[str]):
         """
@@ -276,11 +319,11 @@ class MainWindow(QMainWindow):
         
         # Color coding based on message type
         color_map = {
-            "INFO": "#808080",    # Gray
-            "SEND": "#2196F3",    # Blue
-            "RECV": "#4CAF50",    # Green
-            "ERROR": "#f44336",   # Red
-            "WARNING": "#FF9800"  # Orange
+            "INFO"   : "#808080",   # Gray
+            "SEND"   : "#2196F3",   # Blue
+            "RECV"   : "#4CAF50",   # Green
+            "ERROR"  : "#f44336",   # Red
+            "WARNING": "#FF9800"    # Orange
         }
         
         color = color_map.get(msg_type, "#000000")
@@ -326,14 +369,35 @@ class MainWindow(QMainWindow):
         """
         self.log_message(warning, "WARNING")
 
+    def get_ui_data(self) -> uiData:
+        """
+        Extract all current data on the UI screen including all config and uds message input
+        """
+        try:
+            config = self.get_config()
+        except Exception as e:
+            config = {"error": str(e)}
+        try:
+            uds_message = self.get_uds_message()
+        except Exception as e:
+            uds_message = b""
 
-def main():
+        return uiData(
+            config         = config,
+            uds_message    = uds_message,
+            log            = self.ui.textEdit_log.toPlainText(),
+            is_connected   = self.is_connected,
+            interface_list = [self.ui.comboBox_interface.itemText(i) for i in range(self.ui.comboBox_interface.count())]
+        )
+
+def run():
     """Run the application."""
     app = QApplication(sys.argv)
+        # Set application metadata
+    app.setApplicationName("FDoIP")
+    app.setApplicationVersion("V1.0.0")
+
     window = MainWindow()
     window.show()
+
     sys.exit(app.exec())
-
-
-if __name__ == "__main__":
-    main()

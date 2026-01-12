@@ -6,6 +6,8 @@ import time
 from fdoip import DoIPHeader, EthernetLayer, IPv4Layer, UDPLayer, DoIPLayer, UDSLayer, UDSMessage
 from fdoip.utils import bytes_to_ip, bytes_to_mac
 
+from ui.main_window import run as run_ui
+import socket
 
 def parse_hex(value):
     cleaned = value.replace(" ", "").replace("0x", "").replace("0X", "")
@@ -401,4 +403,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # main()
+    run_ui()

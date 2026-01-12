@@ -2,8 +2,9 @@
 import argparse
 import time
 import sys
-from fdoip.scanner import GatewayScanner
+from fdoip.scanner import GatewayScanner, NetworkScanner
 from fdoip.client import DoIPClient
+from fdoip.interactive import InteractiveController
 from fdoip.exceptions import DoIPError
 from fdoip.protocol import VehicleAnnouncementMessage
 
@@ -118,6 +119,28 @@ def cmd_test_uds(args):
     finally:
         client.disconnect()
 
+def cmd_scan_network(args):
+    print("Scanning local network for active devices (ICMP)...")
+    scanner = NetworkScanner()
+    
+    # Broadcasts
+    if args.show_broadcast:
+        broadcasts = scanner.discover_broadcast_addresses()
+        print(f"Broadcast Addresses: {', '.join(broadcasts)}")
+
+    # Scan
+    start = time.time()
+    active_hosts = scanner.scan()
+    duration = time.time() - start
+    
+    if active_hosts:
+        print(f"\nFound {len(active_hosts)} active devices in {duration:.2f}s:")
+        for host in active_hosts:
+            print(f" - {host}")
+    else:
+        print("\nNo devices found.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="FDoIP - DoIP Testing Tool")
     parser.add_argument("--bind", help="Local IP address to bind to (for multi-NIC)", default=None)
@@ -135,12 +158,24 @@ def main():
     test_parser.add_argument("--target", default="0x1000", help="Target Address (Hex), default 0x1000")
     test_parser.add_argument("--data", required=True, help="UDS Data in Hex (e.g., 22F190)")
     
+    # Scan Network Command
+    net_parser = subparsers.add_parser("scan_network", help="Scan for all active IP devices on the network")
+    net_parser.add_argument("--show-broadcast", action="store_true", help="Show detected broadcast addresses")
+    
+    # Interactive Command
+    subparsers.add_parser("interactive", help="Start Interactive Mode (Scan -> Connect -> UDS)")
+    
     args = parser.parse_args()
     
     if args.command == "scan":
         cmd_scan(args)
     elif args.command == "test_uds":
         cmd_test_uds(args)
+    elif args.command == "scan_network":
+        cmd_scan_network(args)
+    elif args.command == "interactive":
+        controller = InteractiveController()
+        controller.start()
     else:
         parser.print_help()
 

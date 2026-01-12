@@ -3,6 +3,12 @@ import socket
 import time
 from .protocol import DoIPHeader, PayloadType
 from .exceptions import DoIPError
+from .utils import get_all_interfaces
+import threading
+import subprocess
+import ipaddress
+import platform
+
 
 class GatewayScanner:
     """
@@ -61,3 +67,75 @@ class GatewayScanner:
             sock.close()
             
         return list(gateways.items())
+
+class NetworkScanner:
+    """
+    General Network Scanner using ICMP (Ping).
+    """
+    
+    @staticmethod
+    def discover_broadcast_addresses():
+        """
+        Returns a list of broadcast addresses for all active IPv4 interfaces.
+        """
+        interfaces = get_all_interfaces()
+        return [iface['broadcast'] for iface in interfaces]
+
+    @staticmethod
+    def _ping_host(ip, active_hosts):
+        """
+        Pings a single host and adds to active_hosts if successful.
+        """
+        param = '-n' if platform.system().lower() == 'windows' else '-c'
+        command = ['ping', param, '1', '-w', '200', ip] # 200ms timeout
+        
+        try:
+            # hiding output
+            subprocess.check_output(command, stderr=subprocess.STDOUT)
+            active_hosts.append(ip)
+        except subprocess.CalledProcessError:
+            pass
+
+    def scan(self, subnets=None):
+        """
+        Scans given subnets (or auto-detected ones) for active devices.
+        Returns a list of active IP addresses.
+        """
+        if subnets is None:
+            interfaces = get_all_interfaces()
+            # Calculate /24 network for each interface to scan
+            # Note: This is a simplification. We'll scan the .1 to .254 range of the subnet.
+            networks = []
+            for iface in interfaces:
+                try:
+                    net = ipaddress.IPv4Network(f"{iface['ip']}/{iface['mask']}", strict=False)
+                    networks.append(net)
+                except:
+                    pass
+        else:
+            # Assume subnets are list of query strings or networks
+            networks = [ipaddress.IPv4Network(s, strict=False) for s in subnets]
+            
+        active_hosts = []
+        threads = []
+        
+        print(f"Scanning {len(networks)} networks...")
+        
+        for net in networks:
+            # Iterate over all hosts in the network (skipping network and broadcast)
+            for ip in net.hosts():
+                ip_str = str(ip)
+                t = threading.Thread(target=self._ping_host, args=(ip_str, active_hosts))
+                t.start()
+                threads.append(t)
+                
+                # Throttle thread creation slightly to avoid OS limits if needed, 
+                # but usually fine for /24. 
+                # To speed up, we don't join immediately.
+        
+        # Wait for all threads
+        for t in threads:
+            t.join()
+            
+        return sorted(active_hosts)
+

@@ -5,10 +5,12 @@ This tool is built from scratch, providing a modular architecture for easy integ
 
 ## Features
 - **Gateway Scanning**: Discovery of vehicle gateways via UDP broadcast.
+- **Network Scanning**: Discovery of all active devices on the local subnet via ICMP (Ping).
 - **DoIP Protocol**: Full implementation of DoIP headers, message types, and Alive Checks.
 - **Session Maintenance**: 
   - Supports **TCP Keep-Alive**.
-  - Automatically handles **Alive Check Requests** from the Gateway during idle times or long-pending operations.
+  - Automatically handles **Alive Check Requests** from the Gateway.
+  - Interactive mode includes a background heartbeat (TesterPresent 3E 80).
 - **Multi-NIC Support**: Can bind to specific network interfaces using `--bind`.
 - **UDS Support**: Send and receive Unified Diagnostic Services (UDS) messages with proper ACK handling.
 
@@ -22,55 +24,102 @@ This tool is built from scratch, providing a modular architecture for easy integ
     ```
 3.  Run the tool (no external dependencies required).
 
-## Usage Guide (main.py)
+## Usage Guide (CLI)
 
-The tool works via the `main.py` CLI. There are two main modes: `scan` (to find cars) and `test_uds` (to send commands).
+The tool works via the `main.py` CLI.
 
-### 1. Gateway Scanning (Tìm kiếm thiết bị)
-The tool automatically scans all available network interfaces (Wifi, Ethernet, etc.) to find DoIP Gateways.
+### 1. Interactive Mode (Recommended)
+The best way to explore. Allows scanning, selecting a device, and running a continuous session with Keep-Alive.
+```bash
+python main.py interactive
+```
 
-**Automatic Scan (Recommended):**
-Just run scan, it will try every network card.
+### 2. Network Scanning
+Scan the local subnet (e.g., 192.168.1.x) to find all active IP devices (useful if DoIP discovery fails).
+```bash
+python main.py scan_network
+# Show broadcast addresses of interfaces
+python main.py scan_network --show-broadcast
+```
+
+### 3. Gateway Scanning (DoIP Discovery)
+Standard DoIP UDP broadcast discovery.
 ```bash
 python main.py scan
 ```
 
-**Scan using a specific Network Card (Optional):**
-If you want to force scanning on a specific IP/Interface:
+### 4. Single UDS Command
+Send a one-off UDS command and disconnect.
 ```bash
-python main.py scan --bind 192.168.1.10
-```
-
-### 2. UDS Testing (Gửi lệnh chẩn đoán)
-Use this to connect to a gateway and send UDS commands.
-
-**Automatic Connection (Auto Scan & Connect):**
-Run this command without IP. The tool will:
-1. Scan all network interfaces.
-2. Find the first Gateway.
-3. Auto-connect and send the UDS command.
-```bash
-# Just specify the UDS data (e.g., 22F190)
+# Auto-scan and send
 python main.py test_uds --data 22F190
-```
 
-**Direct Connection (No Scan):**
-If you know the IP already:
-```bash
+# Direct IP
 python main.py test_uds --ip 192.168.1.50 --data 22F190
 ```
 
-**Specify Source/Target Addresses:**
-Default Source is `0x0E00` (Tester) and Target is `0x1000`. You can change them:
-```bash
-python main.py test_uds --ip 192.168.1.50 --source 0x0E80 --target 0x1010 --data 22F190
+---
+
+## API Reference (For GUI/Automation Integration)
+
+This project is designed to be used as a backend library for a GUI application. Below are the key classes and methods to use.
+
+### 1. Network Discovery (`fdoip.scanner`)
+
+**Class: `NetworkScanner`**
+Used to find devices on the network before attempting DoIP connection.
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `scan(subnets=None)` | `List[str]` | Scans standard subnets of local interfaces. Returns a sorted list of active IP addresses (e.g. `['192.168.1.50', ...]`). Uses multi-threading. |
+| `discover_broadcast_addresses()` | `List[str]` | Returns a list of broadcast addresses for active interfaces (e.g. `['192.168.1.255']`). |
+
+**Class: `GatewayScanner`**
+Used for standard DoIP vehicle discovery (UDP 13400).
+
+| Method | Returns | Description |
+| :--- | :--- | :--- |
+| `scan(timeout=1.2)` | `List[Tuple[str, bytes]]` | Returns a list of found gateways. Each item is `(IP, Payload)`. |
+
+### 2. Protocol & Connection (`fdoip.client`)
+
+**Class: `DoIPClient`**
+The main class for managing a DoIP session.
+
+**Initialization:**
+```python
+client = DoIPClient(source_address=0x0E00)
 ```
 
-### Session Maintenance
-The library (`fdoip`) ensures the session is maintained:
-1.  **Transport Layer**: TCP Keep-Alive is enabled on sockets.
-2.  **Protocol Layer**: The client automatically responds to `AliveCheckRequest` (0x0007) messages from the Gateway while waiting for responses, preventing disconnection.
+**Methods:**
+
+| Method | Arguments | Returns | Description |
+| :--- | :--- | :--- | :--- |
+| `connect` | `ip: str, port: int=13400` | `None` | Establishes TCP connection. Raises `ConnectionError` on failure. |
+| `request_activation` | `activation_type=0x00` | `None` | Performs Routing Activation. Raises `RoutingActivationError` if rejected. |
+| `send_diagnostic` | `target_address: int, data: bytes` | `None` | Sends a UDS payload wrapped in a DoIP Diagnostic Message. |
+| `wait_for_diagnostic_response` | `timeout=2.0` | `bytes` | Waits for and returns the *raw UDS response* (bytes). Handles intermediate ACKs automatically. Raises `TimeoutError`. |
+| `disconnect` | None | `None` | Closes the connection. |
+
+### 3. Session Maintenance (Heartbeat)
+
+For a GUI, you must maintain the session to prevent the ECU from timing out.
+*   **Keep-Alive:** Run a background thread that sends `TesterPresent` (`3E 80`) every 2 seconds.
+*   **Thread Safety:** The `DoIPClient` uses a thread-safe `send` method, so you can safely send the heartbeat from a background thread while the main thread waits for user input or processes other logic.
+
+**Example Logic:**
+```python
+# Background Thread
+while running:
+    client.send_diagnostic(target, b'\x3E\x80') # 3E 80
+    time.sleep(2)
+```
 
 ## Project Structure
-- `fdoip/`: Core library package (Client, Protocol, Transport, Scanner).
-- `main.py`: Command Line Interface.
+- `fdoip/`: Core library package.
+  - `scanner.py`: Discovery logic.
+  - `client.py`: Main DoIP client logic.
+  - `transport.py`: Low-level TCP handling.
+  - `protocol.py`: Frame packing/unpacking.
+  - `interactive.py`: Console-based interactive mode implementation.
+- `main.py`: Command Line Interface entry point.

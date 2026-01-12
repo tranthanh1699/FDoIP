@@ -1,6 +1,6 @@
-# fdoip/transport.py
 import socket
 import time
+import threading
 from .protocol import DoIPHeader
 from .exceptions import ConnectionError, ProtocolError, TimeoutError
 
@@ -15,6 +15,7 @@ class DoIPConnection:
         self.source_ip = source_ip
         self.sock = None
         self._is_connected = False
+        self._send_lock = threading.Lock()
 
     def connect(self):
         try:
@@ -51,7 +52,8 @@ class DoIPConnection:
         if not self._is_connected or not self.sock:
             raise ConnectionError("Not connected")
         try:
-            self.sock.sendall(data)
+            with self._send_lock:
+                self.sock.sendall(data)
         except socket.error as e:
             self.disconnect()
             raise ConnectionError(f"Send failed: {e}")

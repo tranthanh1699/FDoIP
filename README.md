@@ -103,16 +103,28 @@ client = DoIPClient(source_address=0x0E00)
 
 ### 3. Session Maintenance (Heartbeat)
 
-For a GUI, you must maintain the session to prevent the ECU from timing out.
-*   **Keep-Alive:** Run a background thread that sends `TesterPresent` (`3E 80`) every 2 seconds.
-*   **Thread Safety:** The `DoIPClient` uses a thread-safe `send` method, so you can safely send the heartbeat from a background thread while the main thread waits for user input or processes other logic.
+For a GUI, you must maintain the session to prevent the ECU from timing out (e.g., returning to Default Session S3 timeout).
+
+**Automatic Helper:**
+The `DoIPClient` class now provides built-in methods to handle this background thread safely.
+
+| Method | Arguments | Description |
+| :--- | :--- | :--- |
+| `start_tester_present_thread` | `interval=2.0` | Starts a daemon thread that sends `3E 80` every `interval` seconds. |
+| `stop_tester_present_thread` | None | Stops the background thread safely. |
 
 **Example Logic:**
 ```python
-# Background Thread
-while running:
-    client.send_diagnostic(target, b'\x3E\x80') # 3E 80
-    time.sleep(2)
+client.connect(ip)
+client.request_activation()
+# Start heartbeat
+client.start_tester_present_thread()
+
+# ... Send other UDS commands ...
+
+# Stop heartbeat before disconnecting
+client.stop_tester_present_thread()
+client.disconnect()
 ```
 
 ## Project Structure

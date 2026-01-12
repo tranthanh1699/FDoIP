@@ -8,8 +8,6 @@ from .exceptions import DoIPError, TimeoutError
 class InteractiveController:
     def __init__(self):
         self.client = None
-        self.stop_event = threading.Event()
-        self.keep_alive_thread = None
         
         # Default Settings
         self.source_addr = 0x0E80
@@ -94,14 +92,22 @@ class InteractiveController:
         self.source_addr = self._get_hex_input(f"Source Address [hex] ({hex(self.source_addr)})", self.source_addr)
         self.target_addr = self._get_hex_input(f"Target Address [hex] ({hex(self.target_addr)})", self.target_addr)
         
+        # Ask for Auto TesterPresent
+        ans = input("Enable Auto TesterPresent (Keep-Alive)? [Y/n]: ").strip().lower()
+        enable_keep_alive = True
+        if ans == 'n': enable_keep_alive = False
+        
         self.client = DoIPClient(self.source_addr)
         
         try:
             self.client.connect(target_ip)
             self.client.request_activation(self.activation_type)
             
-            # Start Keep-Alive Thread
-            self.start_keep_alive()
+            # Start Keep-Alive Thread if enabled
+            if enable_keep_alive:
+                self.client.start_tester_present_thread()
+            else:
+                print("[System] Auto TesterPresent DISABLED (TCP Alive Check will still be handled)")
             
             self.uds_loop()
             
@@ -110,53 +116,9 @@ class InteractiveController:
         finally:
             self.stop_session()
 
-    def start_keep_alive(self):
-        self.stop_event.clear()
-        self.keep_alive_thread = threading.Thread(target=self._keep_alive_worker, daemon=True)
-        self.keep_alive_thread.start()
-        print("[System] Keep-Alive Thread Started (TesterPreset 3E 80 every 2s)")
-
-    def _keep_alive_worker(self):
-        """Sends Tester Present (0x3E 0x80) every 2 seconds to maintain session."""
-        while not self.stop_event.is_set():
-            time.sleep(2)
-            if self.stop_event.is_set(): break
-            
-            try:
-                # 3E 80 = Tester Present, Suppress Positive Response
-                # We use raw send to avoid printing logs in the main console excessively
-                # But using client.send_diagnostic is safer for state.
-                # We'll suppress print in client if we could, but for now we just send.
-                # To avoid cluttering the user request loop, we might want to be quiet.
-                
-                # We manually construct the message to avoid the print in client.send_diagnostic
-                # Or just accept the print. The user asked for it. 
-                # Let's try to be quiet.
-                
-                # Check if we can send
-                if self.client and self.client.connection and self.client.connection.is_connected:
-                    data = b'\x3E\x80'
-                    # We can use send_diagnostic but it prints. 
-                    # Let's bypass the print by calling transport directly? 
-                    # No, correct way is to use the client. 
-                    # We'll live with the print or maybe the user wants to see it?
-                    # Usually verbose logs are annoying.
-                    
-                    # Hack: Direct send to avoid log
-                    from .protocol import DiagnosticMessage
-                    msg = DiagnosticMessage(self.source_addr, self.target_addr, data)
-                    self.client.connection.send(msg.to_bytes())
-                    # print(".", end="", flush=True) # Heartbeat indicator?
-            except Exception:
-                break
-
     def stop_session(self):
-        self.stop_event.set()
-        if self.keep_alive_thread:
-            self.keep_alive_thread.join(timeout=1.0)
-            self.keep_alive_thread = None
-            
         if self.client:
+            self.client.stop_tester_present_thread()
             self.client.disconnect()
             self.client = None
         print("\nSession Ended.")

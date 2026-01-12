@@ -7,6 +7,7 @@ from .protocol import (
     parse_payload
 )
 from .constants import PayloadType, RoutingResponseCode, DiagnosticAckCode
+import threading
 from .exceptions import RoutingActivationError, DoIPError, TimeoutError
 
 class DoIPClient:
@@ -17,8 +18,11 @@ class DoIPClient:
     def __init__(self, source_address: int, source_ip: str = None):
         self.source_address = source_address
         self.source_ip = source_ip
+        self.source_ip = source_ip
         self.connection = None
         self.target_address = None
+        self._tp_stop_event = threading.Event()
+        self._tp_thread = None
         
     def connect(self, ip: str, port: int = 13400):
         self.connection = DoIPConnection(target_ip=ip, target_port=port, source_ip=self.source_ip)
@@ -26,6 +30,7 @@ class DoIPClient:
         print(f"[Client] Connected to {ip}:{port}")
         
     def disconnect(self):
+        self.stop_tester_present_thread()
         if self.connection:
             self.connection.disconnect()
             
@@ -114,3 +119,38 @@ class DoIPClient:
                 break
                 
         raise TimeoutError("Wait for diagnostic response timed out")
+
+    def start_tester_present_thread(self, interval=2.0):
+        """
+        Starts a background thread sending TesterPresent (3E 80) periodically.
+        Useful for keeping the session active programmatically.
+        """
+        self.stop_tester_present_thread()
+        self._tp_stop_event.clear()
+        
+        def _worker():
+            from .protocol import DiagnosticMessage
+            while not self._tp_stop_event.is_set():
+                time.sleep(interval)
+                if self._tp_stop_event.is_set(): break
+                try:
+                    if self.connection and self.connection.is_connected and self.target_address:
+                        # 3E 80 = Tester Present, Suppress Positive Response
+                        data = b'\x3E\x80'
+                        msg = DiagnosticMessage(self.source_address, self.target_address, data)
+                        self.connection.send(msg.to_bytes())
+                except Exception:
+                    break
+
+        self._tp_thread = threading.Thread(target=_worker, daemon=True)
+        self._tp_thread.start()
+        print(f"[Client] TesterPresent Thread Started ({interval}s)")
+
+    def stop_tester_present_thread(self):
+        """Stops the background TesterPresent thread."""
+        if self._tp_thread:
+            self._tp_stop_event.set()
+            self._tp_thread.join(timeout=1.0)
+            self._tp_thread = None
+            print("[Client] TesterPresent Thread Stopped")
+

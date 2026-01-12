@@ -1,4 +1,4 @@
-# Form implementation generated from reading ui file 'ui\ui_mainwindow.ui'
+# Form implementation generated from reading ui file 'ui_mainwindow.ui'
 #
 # Created by: PyQt6 UI code generator 6.10.2
 #
@@ -77,6 +77,9 @@ class Ui_MainWindow(object):
         self.pushButton_connect.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }")
         self.pushButton_connect.setObjectName("pushButton_connect")
         self.gridLayout.addWidget(self.pushButton_connect, 4, 2, 1, 2)
+        self.pushButton_test = QtWidgets.QPushButton(parent=self.groupBox_network)
+        self.pushButton_test.setObjectName("pushButton_test")
+        self.gridLayout.addWidget(self.pushButton_test, 0, 3, 1, 1)
         self.verticalLayout.addWidget(self.groupBox_network)
         self.groupBox_diagnostic = QtWidgets.QGroupBox(parent=self.centralwidget)
         self.groupBox_diagnostic.setObjectName("groupBox_diagnostic")
@@ -101,17 +104,17 @@ class Ui_MainWindow(object):
         self.verticalLayout_2 = QtWidgets.QVBoxLayout(self.groupBox_log)
         self.verticalLayout_2.setObjectName("verticalLayout_2")
         self.textEdit_log = QtWidgets.QTextEdit(parent=self.groupBox_log)
-        self.textEdit_log.setReadOnly(True)
         font = QtGui.QFont()
         font.setFamily("Consolas")
         font.setPointSize(9)
         self.textEdit_log.setFont(font)
+        self.textEdit_log.setReadOnly(True)
         self.textEdit_log.setObjectName("textEdit_log")
         self.verticalLayout_2.addWidget(self.textEdit_log)
         self.verticalLayout.addWidget(self.groupBox_log)
         MainWindow.setCentralWidget(self.centralwidget)
         self.menubar = QtWidgets.QMenuBar(parent=MainWindow)
-        self.menubar.setGeometry(QtCore.QRect(0, 0, 1000, 21))
+        self.menubar.setGeometry(QtCore.QRect(0, 0, 1000, 22))
         self.menubar.setObjectName("menubar")
         self.menuFile = QtWidgets.QMenu(parent=self.menubar)
         self.menuFile.setObjectName("menuFile")
@@ -158,6 +161,7 @@ class Ui_MainWindow(object):
         self.label_mac.setText(_translate("MainWindow", "MAC Address:"))
         self.lineEdit_mac.setPlaceholderText(_translate("MainWindow", "00:11:22:33:44:55"))
         self.pushButton_connect.setText(_translate("MainWindow", "Connect"))
+        self.pushButton_test.setText(_translate("MainWindow", "Test Button, click to show what backend can read from this UI"))
         self.groupBox_diagnostic.setTitle(_translate("MainWindow", "UDS Diagnostic"))
         self.label_uds.setText(_translate("MainWindow", "UDS Message (Hex):"))
         self.lineEdit_uds_message.setPlaceholderText(_translate("MainWindow", "22 F1 90"))

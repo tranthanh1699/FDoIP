@@ -20,6 +20,7 @@ Thumbs.db
 
 # Shortcuts file
 *.lnk
+<<<<<<< HEAD
 
 # Config file
 .data/
@@ -27,3 +28,5 @@ Thumbs.db
 
 # Logs folder
 .log/
+=======
+>>>>>>> 67fc9a0 (A)

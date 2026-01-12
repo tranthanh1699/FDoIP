@@ -142,11 +142,18 @@
        </item>
        <item row="4" column="2" colspan="2">
         <widget class="QPushButton" name="pushButton_connect">
+         <property name="styleSheet">
+          <string notr="true">QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }</string>
+         </property>
          <property name="text">
           <string>Connect</string>
          </property>
-         <property name="styleSheet">
-          <string notr="true">QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }</string>
+        </widget>
+       </item>
+       <item row="0" column="3">
+        <widget class="QPushButton" name="pushButton_test">
+         <property name="text">
+          <string>Test Button, click to show what backend can read from this UI</string>
          </property>
         </widget>
        </item>
@@ -175,11 +182,11 @@
        </item>
        <item>
         <widget class="QPushButton" name="pushButton_send">
-         <property name="text">
-          <string>Send</string>
-         </property>
          <property name="styleSheet">
           <string notr="true">QPushButton { background-color: #2196F3; color: white; font-weight: bold; }</string>
+         </property>
+         <property name="text">
+          <string>Send</string>
          </property>
         </widget>
        </item>
@@ -201,14 +208,14 @@
       <layout class="QVBoxLayout" name="verticalLayout_2">
        <item>
         <widget class="QTextEdit" name="textEdit_log">
-         <property name="readOnly">
-          <bool>true</bool>
-         </property>
          <property name="font">
           <font>
            <family>Consolas</family>
            <pointsize>9</pointsize>
           </font>
+         </property>
+         <property name="readOnly">
+          <bool>true</bool>
          </property>
         </widget>
        </item>
@@ -223,7 +230,7 @@
      <x>0</x>
      <y>0</y>
      <width>1000</width>
-     <height>21</height>
+     <height>22</height>
     </rect>
    </property>
    <widget class="QMenu" name="menuFile">

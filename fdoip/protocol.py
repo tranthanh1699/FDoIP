@@ -46,7 +46,7 @@ class DoIPMessage:
         """Packs the internal payload with a specialized structure if needed"""
         return self.payload
 
-    def to_bytes(self, version=DoIPVersion.ISO_13400_2_2019) -> bytes:
+    def to_bytes(self, version=DoIPVersion.ISO_13400_2_2012) -> bytes:
         """Generates full DoIP Frame (Header + Payload)"""
         packed_payload = self.pack()
         header = DoIPHeader(version, self.PAYLOAD_TYPE, len(packed_payload))

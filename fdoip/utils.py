@@ -1,60 +1,46 @@
 import ipaddress
-import socket
-import subprocess
-import re
+import string
 
-def get_all_interfaces():
-    """
-    Parses `ipconfig` output on Windows to find active IPv4 interfaces.
-    Returns a list of dicts: {'ip': str, 'mask': str, 'broadcast': str}
-    """
-    interfaces = []
-    try:
-        # Run ipconfig
-        result = subprocess.run(['ipconfig'], capture_output=True, text=True)
-        output = result.stdout
-        
-        # Regex to capture blocks. 
-        # Windows ipconfig output is structured by adapter sections
-        # We look for "IPv4 Address" and "Subnet Mask"
-        
-        current_ip = None
-        current_mask = None
-        
-        # Iterate line by line to keep context of the adapter (though we just need the pairs)
-        for line in output.splitlines():
-            line = line.strip()
-            if "IPv4 Address" in line:
-                # Example: "   IPv4 Address. . . . . . . . . . . : 192.168.1.10"
-                parts = line.split(':')
-                if len(parts) > 1:
-                    # Remove (Preferred) if present
-                    current_ip = parts[1].strip().replace('(Preferred)', '')
-            
-            if "Subnet Mask" in line:
-                parts = line.split(':')
-                if len(parts) > 1:
-                    current_mask = parts[1].strip()
-                    
-                    # If we have both, calculate broadcast and add to list
-                    if current_ip and current_mask:
-                        try:
-                            # Calculate network
-                            net = ipaddress.IPv4Network(f"{current_ip}/{current_mask}", strict=False)
-                            broadcast = str(net.broadcast_address)
-                            interfaces.append({
-                                'ip': current_ip,
-                                'mask': current_mask,
-                                'broadcast': broadcast
-                            })
-                        except ValueError:
-                            pass # Invalid IP/Mask combo
-                        
-                        # Reset for next adapter
-                        current_ip = None
-                        current_mask = None
-                        
-    except Exception as e:
-        print(f"Error getting interfaces: {e}")
-        
-    return interfaces
+
+def mac_to_bytes(mac):
+    if isinstance(mac, (bytes, bytearray)):
+        mac_bytes = bytes(mac)
+    else:
+        cleaned = mac.replace(":", "").replace("-", "").lower()
+        if len(cleaned) != 12 or any(c not in string.hexdigits for c in cleaned):
+            raise ValueError("Invalid MAC address")
+        mac_bytes = bytes.fromhex(cleaned)
+    if len(mac_bytes) != 6:
+        raise ValueError("MAC address must be 6 bytes")
+    return mac_bytes
+
+
+def bytes_to_mac(mac_bytes):
+    if len(mac_bytes) != 6:
+        raise ValueError("MAC address must be 6 bytes")
+    return ":".join(f"{b:02X}" for b in mac_bytes)
+
+
+def ip_to_bytes(ip):
+    if isinstance(ip, (bytes, bytearray)):
+        ip_bytes = bytes(ip)
+        if len(ip_bytes) != 4:
+            raise ValueError("IPv4 address must be 4 bytes")
+        return ip_bytes
+    return ipaddress.IPv4Address(ip).packed
+
+
+def bytes_to_ip(ip_bytes):
+    if len(ip_bytes) != 4:
+        raise ValueError("IPv4 address must be 4 bytes")
+    return str(ipaddress.IPv4Address(ip_bytes))
+
+
+def checksum16(data):
+    if len(data) % 2:
+        data += b"\x00"
+    total = 0
+    for i in range(0, len(data), 2):
+        total += (data[i] << 8) + data[i + 1]
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF

@@ -1,0 +1,21 @@
+┌───────── Ethernet II ─────────┐
+│ Dest MAC (6)                  │
+│ Src MAC  (6)                  │
+│ EtherType = 0x0800 (2)        │  → IPv4
+└───────────────────────────────┘
+┌──────────── IPv4 ─────────────┐
+│ Version/IHL, Total length     │
+│ Protocol = 17 (UDP)           │
+│ Src IP / Dst IP               │
+└───────────────────────────────┘
+┌──────────── UDP ──────────────┐
+│ Src port / Dst port (13400)   │
+│ Length / Checksum             │
+└───────────────────────────────┘
+┌─────────── DoIP ──────────────┐
+│ Protocol version              │
+│ Inverse version               │
+│ Payload type                  │
+│ Payload length                │
+│ Payload                       │
+└───────────────────────────────┘

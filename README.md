@@ -1,137 +1,167 @@
-# FDoIP - DoIP Testing Tool
+# FDoIP - DoIP over Ethernet Library
 
-A python-based tool for testing Diagnostic over IP (DoIP) connections (ISO 13400-2).
-This tool is built from scratch, providing a modular architecture for easy integration with automation and UI.
+This library builds and parses DoIP over Ethernet with a strict layer chain:
+Ethernet II -> IPv4 -> UDP -> DoIP -> UDS. Each layer lives in its own file under `fdoip/`.
 
-## Features
-- **Gateway Scanning**: Discovery of vehicle gateways via UDP broadcast.
-- **Network Scanning**: Discovery of all active devices on the local subnet via ICMP (Ping).
-- **DoIP Protocol**: Full implementation of DoIP headers, message types, and Alive Checks.
-- **Session Maintenance**: 
-  - Supports **TCP Keep-Alive**.
-  - Automatically handles **Alive Check Requests** from the Gateway.
-  - Interactive mode includes a background heartbeat (TesterPresent 3E 80).
-- **Multi-NIC Support**: Can bind to specific network interfaces using `--bind`.
-- **UDS Support**: Send and receive Unified Diagnostic Services (UDS) messages with proper ACK handling.
+Goal: clean, UI-friendly APIs that only build/parse bytes (no sockets). The CLI in `main.py` uses sockets for
+scan/connect tests, but the core library remains byte-only.
 
-## Installation
+## Quick Start
 
-1.  Clone the repository.
-2.  Create a virtual environment:
-    ```bash
-    python -m venv venv
-    .\venv\Scripts\activate
-    ```
-3.  Run the tool (no external dependencies required).
+```python
+from fdoip import EthernetLayer, IPv4Layer, UDPLayer, DoIPLayer, UDSLayer, UDSMessage
 
-## Usage Guide (CLI)
+eth = EthernetLayer("00:11:22:33:44:55", "AA:BB:CC:DD:EE:FF")
+ip = IPv4Layer(eth, "192.168.0.10", "192.168.0.20")
+udp = UDPLayer(ip, 13400, 13400)
+doip = DoIPLayer(udp)
+uds = UDSLayer(doip)
 
-The tool works via the `main.py` CLI.
+frame = uds.send(UDSMessage(0x22, bytes.fromhex("F190")))
+parsed = uds.parse(frame)
+print(parsed.service_id, parsed.data.hex())
+```
 
-### 1. Interactive Mode (Recommended)
-The best way to explore. Allows scanning, selecting a device, and running a continuous session with Keep-Alive.
+## CLI Usage (main.py)
+
+Interactive flow (scan -> select IP -> connect -> send UDS):
 ```bash
 python main.py interactive
 ```
 
-### 2. Network Scanning
-Scan the local subnet (e.g., 192.168.1.x) to find all active IP devices (useful if DoIP discovery fails).
-```bash
-python main.py scan_network
-# Show broadcast addresses of interfaces
-python main.py scan_network --show-broadcast
-```
+Menu options:
+- Scan DoIP (UDP broadcast). Prints list of IPs with VIN/Logical Address.
+- Connect TCP to selected device.
+- Send UDS over TCP (DoIP Diagnostic Message).
 
-### 3. Gateway Scanning (DoIP Discovery)
-Standard DoIP UDP broadcast discovery.
+Other commands:
 ```bash
+python main.py test_frame
 python main.py scan
+python main.py scan --connect --select 1
 ```
 
-### 4. Single UDS Command
-Send a one-off UDS command and disconnect.
-```bash
-# Auto-scan and send
-python main.py test_uds --data 22F190
+Notes:
+- Scan uses default broadcast `255.255.255.255`, timeout `1.0s`, retries `2`.
+- MAC address is not provided by DoIP discovery; use ARP if needed.
 
-# Direct IP
-python main.py test_uds --ip 192.168.1.50 --data 22F190
-```
+## Data Flow
 
----
+Build (send):
+`UDS.send -> DoIP.send -> UDP.send -> IPv4.send -> Ethernet.send -> bytes`
 
-## API Reference (For GUI/Automation Integration)
+Parse (receive):
+`Ethernet.parse -> IPv4.parse -> UDP.parse -> DoIP.parse -> UDS.parse`
 
-This project is designed to be used as a backend library for a GUI application. Below are the key classes and methods to use.
+## API Reference
 
-### 1. Network Discovery (`fdoip.scanner`)
+All classes below are exported in `fdoip/__init__.py` for direct import.
 
-**Class: `NetworkScanner`**
-Used to find devices on the network before attempting DoIP connection.
+### Ethernet (`fdoip/Ethernet.py`)
 
-| Method | Returns | Description |
-| :--- | :--- | :--- |
-| `scan(subnets=None)` | `List[str]` | Scans standard subnets of local interfaces. Returns a sorted list of active IP addresses (e.g. `['192.168.1.50', ...]`). Uses multi-threading. |
-| `discover_broadcast_addresses()` | `List[str]` | Returns a list of broadcast addresses for active interfaces (e.g. `['192.168.1.255']`). |
+`EthernetHeader`
+- Input: `dst_mac: bytes(6)`, `src_mac: bytes(6)`, `ethertype: int=0x0800`
+- `build() -> bytes`
+- `parse(frame: bytes) -> (EthernetHeader, payload: bytes)`
 
-**Class: `GatewayScanner`**
-Used for standard DoIP vehicle discovery (UDP 13400).
+`EthernetFrame`
+- `header: EthernetHeader`, `payload: bytes`
+- `build() -> bytes`
+- `parse(frame: bytes) -> EthernetFrame`
 
-| Method | Returns | Description |
-| :--- | :--- | :--- |
-| `scan(timeout=1.2)` | `List[Tuple[str, bytes]]` | Returns a list of found gateways. Each item is `(IP, Payload)`. |
+`EthernetLayer`
+- `EthernetLayer(src_mac, dst_mac, ethertype=0x0800)`
+- `send(payload: bytes) -> bytes` (returns raw Ethernet frame)
+- `parse(frame: bytes) -> EthernetFrame`
 
-### 2. Protocol & Connection (`fdoip.client`)
+### IPv4 (`fdoip/IPv4.py`)
 
-**Class: `DoIPClient`**
-The main class for managing a DoIP session.
+`IPv4Header`
+- Input: `src_ip: bytes(4)`, `dst_ip: bytes(4)`, `ttl=64`, `protocol=17`
+- `build(payload_length: int) -> bytes` (auto checksum)
+- `parse(data: bytes) -> (IPv4Header, payload: bytes)`
 
-**Initialization:**
-```python
-client = DoIPClient(source_address=0x0E00)
-```
+`IPv4Packet`
+- `header: IPv4Header`, `payload: bytes`, `eth: EthernetFrame|None`
+- `build() -> bytes`
+- `parse(data: bytes, eth=None) -> IPv4Packet`
 
-**Methods:**
+`IPv4Layer`
+- `IPv4Layer(ethernet, src_ip, dst_ip, ttl=64, identification=0, protocol=17)`
+- `send(payload: bytes) -> bytes` (returns raw Ethernet frame)
+- `parse(frame: bytes) -> IPv4Packet`
 
-| Method | Arguments | Returns | Description |
-| :--- | :--- | :--- | :--- |
-| `connect` | `ip: str, port: int=13400` | `None` | Establishes TCP connection. Raises `ConnectionError` on failure. |
-| `request_activation` | `activation_type=0x00` | `None` | Performs Routing Activation. Raises `RoutingActivationError` if rejected. |
-| `send_diagnostic` | `target_address: int, data: bytes` | `None` | Sends a UDS payload wrapped in a DoIP Diagnostic Message. |
-| `wait_for_diagnostic_response` | `timeout=2.0` | `bytes` | Waits for and returns the *raw UDS response* (bytes). Handles intermediate ACKs automatically. Raises `TimeoutError`. |
-| `disconnect` | None | `None` | Closes the connection. |
+### UDP (`fdoip/UDP.py`)
 
-### 3. Session Maintenance (Heartbeat)
+`UDPHeader`
+- Input: `src_port: int`, `dst_port: int`
+- `build(payload_length: int) -> bytes`
+- `parse(data: bytes) -> (UDPHeader, payload: bytes)`
 
-For a GUI, you must maintain the session to prevent the ECU from timing out (e.g., returning to Default Session S3 timeout).
+`UDPPacket`
+- `header: UDPHeader`, `payload: bytes`, `ip: IPv4Packet|None`
+- `build() -> bytes`
+- `parse(data: bytes, ip=None) -> UDPPacket`
 
-**Automatic Helper:**
-The `DoIPClient` class now provides built-in methods to handle this background thread safely.
+`UDPLayer`
+- `UDPLayer(ipv4, src_port=13400, dst_port=13400)`
+- `send(payload: bytes) -> bytes` (returns raw Ethernet frame)
+- `parse(frame: bytes) -> UDPPacket`
 
-| Method | Arguments | Description |
-| :--- | :--- | :--- |
-| `start_tester_present_thread` | `interval=2.0` | Starts a daemon thread that sends `3E 80` every `interval` seconds. |
-| `stop_tester_present_thread` | None | Stops the background thread safely. |
+### DoIP (`fdoip/DoIP.py`)
 
-**Example Logic:**
-```python
-client.connect(ip)
-client.request_activation()
-# Start heartbeat
-client.start_tester_present_thread()
+`DoIPHeader`
+- Input: `protocol_version=0x02`, `payload_type=0x8001`
+- `build(payload_length: int) -> bytes`
+- `parse(data: bytes) -> (DoIPHeader, payload: bytes)`
 
-# ... Send other UDS commands ...
+`DoIPMessage`
+- `header: DoIPHeader`, `payload: bytes`, `udp: UDPPacket|None`
+- `build() -> bytes`
+- `parse(data: bytes, udp=None) -> DoIPMessage`
 
-# Stop heartbeat before disconnecting
-client.stop_tester_present_thread()
-client.disconnect()
-```
+`DoIPLayer`
+- `DoIPLayer(udp, protocol_version=0x02)`
+- `send(payload: bytes, payload_type=DIAGNOSTIC_MESSAGE) -> bytes` (returns raw Ethernet frame)
+- `parse(frame: bytes) -> DoIPMessage`
 
-## Project Structure
-- `fdoip/`: Core library package.
-  - `scanner.py`: Discovery logic.
-  - `client.py`: Main DoIP client logic.
-  - `transport.py`: Low-level TCP handling.
-  - `protocol.py`: Frame packing/unpacking.
-  - `interactive.py`: Console-based interactive mode implementation.
-- `main.py`: Command Line Interface entry point.
+`DIAGNOSTIC_MESSAGE = 0x8001`
+
+### UDS (`fdoip/UDS.py`)
+
+`UDSMessage`
+- `service_id: int`, `data: bytes`, `doip: DoIPMessage|None`
+- `build() -> bytes`
+- `parse(data: bytes, doip=None) -> UDSMessage`
+
+`UDSLayer`
+- `UDSLayer(doip, payload_type=DIAGNOSTIC_MESSAGE)`
+- `send(uds_payload: bytes|UDSMessage, payload_type=None) -> bytes`
+- `parse(frame: bytes) -> UDSMessage`
+
+### Helpers (`fdoip/utils.py`)
+
+- `mac_to_bytes(mac: str|bytes) -> bytes`
+- `bytes_to_mac(mac_bytes: bytes) -> str`
+- `ip_to_bytes(ip: str|bytes) -> bytes`
+- `bytes_to_ip(ip_bytes: bytes) -> str`
+- `checksum16(data: bytes) -> int`
+
+## Notes
+
+- IPv4 options are not supported (IHL = 5 only).
+- UDP checksum is left as 0 (not computed).
+- Ethernet FCS is not generated or verified.
+- `parse(...)` raises `ValueError` for invalid data.
+
+## UI Integration
+
+Send flow:
+1. Build the layer chain (Ethernet -> IPv4 -> UDP -> DoIP -> UDS)
+2. `frame = uds.send(uds_payload)`
+3. Send `frame` via your UI socket/raw interface
+
+Receive flow:
+1. Receive raw `frame` bytes
+2. `uds_msg = uds.parse(frame)`
+3. Read `uds_msg.service_id`, `uds_msg.data`

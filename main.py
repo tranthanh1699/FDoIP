@@ -62,7 +62,7 @@ DOIP_VID_REQUEST = 0x0001
 DOIP_VID_RESPONSE = 0x0004
 DOIP_DIAGNOSTIC_MESSAGE = 0x8001
 DEFAULT_BROADCAST = "255.255.255.255"
-DEFAULT_SCAN_TIMEOUT = 1.0
+DEFAULT_SCAN_TIMEOUT = 20.0
 DEFAULT_SCAN_RETRIES = 2
 
 
@@ -95,7 +95,10 @@ def scan_doip(broadcast_ip, bind_ip, timeout, retries):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.settimeout(0.2)
-        sock.bind((bind_ip or "", 0))
+        try:
+            sock.bind((bind_ip or "", DOIP_UDP_PORT))
+        except OSError:
+            sock.bind((bind_ip or "", 0))
 
         request = build_vid_request()
         for _ in range(retries):

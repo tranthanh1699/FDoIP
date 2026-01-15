@@ -9,6 +9,11 @@ from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QTextCursor, QColor
 
 from .ui_mainwindow import Ui_MainWindow
+import os
+import json
+
+from utils.logger import get_logger
+from utils.config import DATA_DIR
 
 @dataclass
 class uiData_Config:
@@ -34,13 +39,20 @@ class uiData        :
     is_connected  : bool
     interface_list: List[str]
 
+
+
+
+logger = get_logger(__name__)
+
 class MainWindow(QMainWindow):
     """Main application window for DoIP UDS testing."""
     
     # Signals for communication
-    scan_requested = pyqtSignal()
-    connect_requested = pyqtSignal(dict)
-    send_requested = pyqtSignal(bytes)
+    scan_requested    = pyqtSignal()
+    connect_requested = pyqtSignal(uiData_Config)
+    send_requested    = pyqtSignal(bytes)
+    
+    CONFIG_FILE = os.path.join(DATA_DIR, "fdoip_config.json")
     
     def __init__(self):
         """Initialize main window."""
@@ -58,10 +70,13 @@ class MainWindow(QMainWindow):
         
         # Connect signals
         self._connect_signals()
+
+        # Load config from file if exists
+        self.load_config_from_file()
         
     def _init_ui(self):
         """Initialize UI components."""
-        # Set default values
+        # Set default values (will be overwritten by config file if exists)
         self.ui.lineEdit_source_port.setText("13400")
         self.ui.lineEdit_target_port.setText("13400")
         self.ui.lineEdit_source_addr.setText("0x0E80")
@@ -76,8 +91,9 @@ class MainWindow(QMainWindow):
         self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
 
     def _on_test_clicked(self):
-        self.ui.textEdit_log.clear()
-        self.ui.textEdit_log.setPlainText(str(self.get_ui_data()))
+        # self.ui.textEdit_log.clear()
+        # self.ui.textEdit_log.setPlainText(str(self.get_ui_data()))
+        self.log_message(self.get_ui_data())
         
     def _connect_signals(self):
         """Connect UI signals to slots."""
@@ -105,10 +121,53 @@ class MainWindow(QMainWindow):
             # Connect
             try:
                 config = self.get_config()
-                self.log_message(f"Connecting to {config['target_ip']}:{config['target_port']}...", "INFO")
+                self.log_message(f"Connecting to {config.target_ip}:{config.target_port}...", "INFO")
+                self.save_config_to_file(config)
                 self.connect_requested.emit(config)
             except ValueError as e:
                 QMessageBox.warning(self, "Invalid Configuration", str(e))
+
+    def save_config_to_file(self, config: uiData_Config):
+        """
+        Save config to a JSON file in user's home directory.
+        """
+        try:
+            # Convert dataclass to dict if needed
+            if hasattr(config, "__dict__"):
+                config_dict = config.__dict__
+            else:
+                config_dict = dict(config)
+            with open(self.CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(config_dict, f, indent=2)
+            self.log_message(f"Config saved to {self.CONFIG_FILE}", "INFO")
+        except Exception as e:
+            self.log_message(f"Failed to save config: {e}", "ERROR")
+
+    def load_config_from_file(self):
+        """
+        Load config from JSON file if exists and set UI fields.
+        """
+        if not os.path.exists(self.CONFIG_FILE):
+            return
+        try:
+            with open(self.CONFIG_FILE, "r", encoding="utf-8") as f:
+                config = json.load(f)
+            # Set UI fields if present in config
+            self.ui.lineEdit_source_ip.setText(config.get("source_ip", ""))
+            self.ui.lineEdit_source_port.setText(str(config.get("source_port", "13400")))
+            self.ui.lineEdit_target_ip.setText(config.get("target_ip", ""))
+            self.ui.lineEdit_target_port.setText(str(config.get("target_port", "13400")))
+            self.ui.lineEdit_source_addr.setText(hex(config.get("source_addr", 0x0E80)))
+            self.ui.lineEdit_target_addr.setText(hex(config.get("target_addr", 0x1234)))
+            self.ui.lineEdit_mac.setText(config.get("mac_address", ""))
+            # Set interface if present
+            interface = config.get("interface", None)
+            if interface:
+                idx = self.ui.comboBox_interface.findText(interface)
+                if idx >= 0:
+                    self.ui.comboBox_interface.setCurrentIndex(idx)
+        except Exception as e:
+            self.log_message(f"Failed to load config: {e}", "ERROR")
                 
     def on_send_clicked(self):
         """Handle send button click."""
@@ -393,11 +452,21 @@ class MainWindow(QMainWindow):
 def run():
     """Run the application."""
     app = QApplication(sys.argv)
-        # Set application metadata
+    # Set application metadata
     app.setApplicationName("FDoIP")
     app.setApplicationVersion("V1.0.0")
 
     window = MainWindow()
     window.show()
+
+    # Save config on close
+    def on_close_event(event):
+        try:
+            config = window.get_config()
+            window.save_config_to_file(config)
+        except Exception:
+            pass
+        event.accept()
+    window.closeEvent = on_close_event
 
     sys.exit(app.exec())

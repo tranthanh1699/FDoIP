@@ -19,3 +19,10 @@ Thumbs.db
 
 # Shortcuts file
 *.lnk
+
+# Config file
+.data/
+*.json
+
+# Logs folder
+.log/

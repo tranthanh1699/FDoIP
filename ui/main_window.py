@@ -9,6 +9,11 @@ from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QTextCursor, QColor
 
 from .ui_mainwindow import Ui_MainWindow
+import os
+import json
+
+from utils.logger import get_logger
+from utils.config import DATA_DIR
 
 @dataclass
 class uiData_Config:
@@ -33,6 +38,11 @@ class uiData        :
     log           : str
     is_connected  : bool
     interface_list: List[str]
+
+
+
+
+logger = get_logger(__name__)
 
 class MainWindow(QMainWindow):
     """Main application window for DoIP UDS testing."""
@@ -81,8 +91,9 @@ class MainWindow(QMainWindow):
         self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
 
     def _on_test_clicked(self):
-        self.ui.textEdit_log.clear()
-        self.ui.textEdit_log.setPlainText(str(self.get_ui_data()))
+        # self.ui.textEdit_log.clear()
+        # self.ui.textEdit_log.setPlainText(str(self.get_ui_data()))
+        self.log_message(self.get_ui_data())
         
     def _connect_signals(self):
         """Connect UI signals to slots."""
@@ -441,11 +452,21 @@ class MainWindow(QMainWindow):
 def run():
     """Run the application."""
     app = QApplication(sys.argv)
-        # Set application metadata
+    # Set application metadata
     app.setApplicationName("FDoIP")
     app.setApplicationVersion("V1.0.0")
 
     window = MainWindow()
     window.show()
+
+    # Save config on close
+    def on_close_event(event):
+        try:
+            config = window.get_config()
+            window.save_config_to_file(config)
+        except Exception:
+            pass
+        event.accept()
+    window.closeEvent = on_close_event
 
     sys.exit(app.exec())

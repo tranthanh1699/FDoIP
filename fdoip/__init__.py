@@ -3,6 +3,7 @@ from .IPv4 import IPv4Header, IPv4Packet, IPv4Layer
 from .UDP import UDPHeader, UDPPacket, UDPLayer
 from .DoIP import DoIPHeader, DoIPMessage, DoIPLayer, DIAGNOSTIC_MESSAGE
 from .UDS import UDSMessage, UDSLayer
+from .Session import DoIPSession
 
 __all__ = [
     "EthernetHeader",
@@ -20,4 +21,5 @@ __all__ = [
     "DIAGNOSTIC_MESSAGE",
     "UDSMessage",
     "UDSLayer",
+    "DoIPSession",
 ]

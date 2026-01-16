@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
-from .DoIP import DoIPMessage, DIAGNOSTIC_MESSAGE
+from .DoIP import DoIPMessage
+from .constants import DOIP_DIAGNOSTIC_MESSAGE
 
 
 @dataclass
@@ -20,7 +21,7 @@ class UDSMessage:
 
 
 class UDSLayer:
-    def __init__(self, doip, payload_type=DIAGNOSTIC_MESSAGE):
+    def __init__(self, doip, payload_type=DOIP_DIAGNOSTIC_MESSAGE):
         self.doip = doip
         self.payload_type = payload_type
 

@@ -7,8 +7,9 @@ import socket
 import struct
 from typing import Optional, Tuple
 
-from .DoIP import DoIPHeader, DIAGNOSTIC_MESSAGE
+from .DoIP import DoIPHeader
 from .constants import (
+    DOIP_DIAGNOSTIC_MESSAGE,
     DOIP_TCP_PORT,
     DOIP_ROUTING_ACTIVATION_REQUEST,
     DOIP_ROUTING_ACTIVATION_RESPONSE,
@@ -203,12 +204,12 @@ class DoIPSession:
         payload = struct.pack("!HH", src, tgt) + uds_payload
 
         # Build DoIP header
-        header = DoIPHeader(payload_type=DIAGNOSTIC_MESSAGE)
+        header = DoIPHeader(payload_type=DOIP_DIAGNOSTIC_MESSAGE)
         message = header.build(len(payload)) + payload
 
         return self.socket.sendall(message) or len(message)
 
-    def send_doip_raw(self, payload: bytes, payload_type: int = DIAGNOSTIC_MESSAGE) -> int:
+    def send_doip_raw(self, payload: bytes, payload_type: int = DOIP_DIAGNOSTIC_MESSAGE) -> int:
         """
         Send raw DoIP message with custom payload type.
 
@@ -273,7 +274,7 @@ class DoIPSession:
             return None
 
         # Only process diagnostic messages
-        if header.payload_type != DIAGNOSTIC_MESSAGE:
+        if header.payload_type != DOIP_DIAGNOSTIC_MESSAGE:
             return None
 
         # Parse diagnostic payload: src_addr(2) + tgt_addr(2) + uds_data

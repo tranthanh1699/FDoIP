@@ -2,9 +2,10 @@ from dataclasses import dataclass
 import struct
 
 from .UDP import UDPPacket
+from .constants import DOIP_DIAGNOSTIC_MESSAGE
 
-
-DIAGNOSTIC_MESSAGE = 0x8001
+# Alias for backward compatibility
+DIAGNOSTIC_MESSAGE = DOIP_DIAGNOSTIC_MESSAGE
 
 
 @dataclass

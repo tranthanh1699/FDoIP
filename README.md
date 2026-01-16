@@ -424,301 +424,233 @@ Session.py provides high-level TCP session management:
 
 ## UI Integration
 
-The library is designed for easy integration with GUI/CLI tools. It handles only byte manipulation - your UI manages the transport (sockets, raw sockets, etc.).
+### Quick Reference
 
-### GUI Backend API Guide
+| GUI Action | API | Parameters | Returns | Example |
+|------------|-----|------------|---------|---------|
+| **Scan** | `DoIPHeader.build()` + `DoIPHeader.parse()` | `payload_type=0x0001` | `(header, payload)` | UDP broadcast scan |
+| **Connect** | `DoIPSession(host, ...)` | `host`, `source_address`, `target_address` | session object | Create & connect |
+| **Activate** | `session.activate_routing()` | None | `bool` | Must call after connect |
+| **Send UDS** | `session.send_diagnostic(data)` | `data: bytes` | `int` (bytes sent) | Send UDS command |
+| **Receive** | `session.recv_diagnostic_response()` | None | `(src, tgt, data)` or `None` | Get response |
+| **Disconnect** | `session.disconnect()` | None | None | Close connection |
 
-This section provides clear mapping between GUI actions and backend APIs for easy integration and maintenance.
+---
 
-#### 1. Scan for DoIP Devices (Scan Button)
+### 1. Scan - Tìm DoIP Devices
 
-**GUI Action:** User clicks "Scan" button
+**API:** `DoIPHeader`
 
-**Backend API:**
+**Input:**
 ```python
-import socket
-import time
-from fdoip import DoIPHeader
-
-def scan_devices(timeout=10.0):
-    """
-    Scan network for DoIP devices.
-    
-    Returns:
-        list: [(ip, vehicle_info_dict), ...]
-        where vehicle_info_dict contains: vin, logical_addr, eid, gid
-    """
-    results = {}
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    
-    try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.settimeout(0.5)
-        sock.bind(("", 13400))  # DoIP UDP port
-        
-        # Build Vehicle Identification Request (payload type 0x0001)
-        vid_request = DoIPHeader(payload_type=0x0001).build(0)
-        
-        # Send broadcast
-        sock.sendto(vid_request, ("255.255.255.255", 13400))
-        
-        # Listen for responses
-        end_time = time.time() + timeout
-        while time.time() < end_time:
-            try:
-                data, addr = sock.recvfrom(4096)
-                header, payload = DoIPHeader.parse(data)
-                
-                if header.payload_type == 0x0004:  # Vehicle ID Response
-                    ip = addr[0]
-                    # Parse payload: VIN(17) + LogicalAddr(2) + EID(6) + GID(6) + ...
-                    if len(payload) >= 32:
-                        results[ip] = {
-                            'vin': payload[0:17].decode('ascii', errors='ignore').strip('\x00'),
-                            'logical_addr': int.from_bytes(payload[17:19], 'big'),
-                            'eid': payload[19:25].hex().upper(),
-                            'gid': payload[25:31].hex().upper(),
-                        }
-            except socket.timeout:
-                continue
-    finally:
-        sock.close()
-    
-    return sorted(results.items())
-
-# Usage in GUI
-def on_scan_button_click():
-    show_progress("Scanning...")
-    devices = scan_devices(timeout=10.0)
-    update_device_list(devices)  # Populate device listbox/table
+DoIPHeader(payload_type=0x0001)  # Vehicle ID Request
 ```
 
-#### 2. Connect to Device (Connect Button)
+**Output:**
+```python
+# Parse response
+header, payload = DoIPHeader.parse(received_data)
+# header.payload_type == 0x0004  # Vehicle ID Response
+# payload structure:
+#   [0:17]   = VIN (17 bytes, ASCII)
+#   [17:19]  = Logical Address (2 bytes, big-endian)
+#   [19:25]  = EID (6 bytes)
+#   [25:31]  = GID (6 bytes)
+```
 
-**GUI Action:** User selects device and clicks "Connect"
+**Example:**
+```python
+import socket
+from fdoip import DoIPHeader
 
-**Backend API:**
+# Tạo và gửi Vehicle ID Request
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+sock.bind(("", 13400))
+
+request = DoIPHeader(payload_type=0x0001).build(0)
+sock.sendto(request, ("255.255.255.255", 13400))
+
+# Nhận response
+data, addr = sock.recvfrom(4096)
+header, payload = DoIPHeader.parse(data)
+
+if header.payload_type == 0x0004:
+    vin = payload[0:17].decode('ascii').strip('\x00')
+    logical_addr = int.from_bytes(payload[17:19], 'big')
+    print(f"Found device at {addr[0]}: VIN={vin}, LA=0x{logical_addr:04X}")
+```
+
+---
+
+### 2. Connect - Kết nối TCP
+
+**API:** `DoIPSession`
+
+**Input:**
+```python
+DoIPSession(
+    host="192.168.1.10",      # IP address từ scan
+    port=13400,                # DoIP port (default)
+    source_address=0x0E00,     # Tester logical address
+    target_address=0x1000,     # ECU logical address
+    timeout=3.0                # Timeout cho recv (seconds)
+)
+```
+
+**Output:** DoIPSession object
+
+**Example:**
 ```python
 from fdoip import DoIPSession
 
-class DoIPController:
-    """Controller class for managing DoIP connection"""
-    
-    def __init__(self):
-        self.session = None
-        self.connected = False
-    
-    def connect(self, host, source_address=0x0E00, target_address=0x1000):
-        """
-        Connect to DoIP device and activate routing.
-        
-        Args:
-            host: Target IP address (from scan results)
-            source_address: Tester logical address (default: 0x0E00)
-            target_address: ECU logical address (default: 0x1000)
-        
-        Returns:
-            bool: True if connected and activated, False otherwise
-        
-        Raises:
-            ConnectionError: If connection fails
-        """
-        try:
-            # Create session
-            self.session = DoIPSession(
-                host=host,
-                port=13400,
-                source_address=source_address,
-                target_address=target_address,
-                timeout=3.0
-            )
-            
-            # Establish TCP connection
-            self.session.connect()
-            
-            # Activate routing (required before sending diagnostics)
-            if self.session.activate_routing():
-                self.connected = True
-                return True
-            else:
-                self.session.disconnect()
-                raise ConnectionError("Routing activation failed")
-                
-        except Exception as e:
-            self.connected = False
-            if self.session:
-                self.session.disconnect()
-                self.session = None
-            raise
+# Tạo session
+session = DoIPSession(
+    host="192.168.1.10",
+    source_address=0x0E00,
+    target_address=0x1000
+)
 
-# Usage in GUI
-controller = DoIPController()
+# Connect TCP
+session.connect()
 
-def on_connect_button_click():
-    selected_ip = device_list.get_selected_ip()
-    src_addr = int(source_addr_entry.get(), 16)  # e.g., "0x0E00"
-    tgt_addr = int(target_addr_entry.get(), 16)  # e.g., "0x1000"
-    
-    try:
-        if controller.connect(selected_ip, src_addr, tgt_addr):
-            update_status("Connected")
-            enable_send_button()
-            enable_disconnect_button()
-            disable_connect_button()
-    except ConnectionError as e:
-        show_error(f"Connection failed: {e}")
+# Check connection
+if session.is_connected():
+    print("Connected!")
 ```
 
-#### 3. Disconnect from Device (Disconnect Button)
+---
 
-**GUI Action:** User clicks "Disconnect"
+### 3. Activate Routing - Kích hoạt routing
 
-**Backend API:**
+**API:** `session.activate_routing()`
+
+**Input:** None
+
+**Output:** 
+- `True` = routing activated successfully
+- `False` = activation failed
+
+**Example:**
 ```python
-class DoIPController:
-    def disconnect(self):
-        """
-        Disconnect from DoIP device (deactivate routing and close TCP).
-        
-        Returns:
-            bool: True if disconnected successfully
-        """
-        if self.session and self.session.is_connected():
-            try:
-                # Send routing deactivation (optional but recommended)
-                self.session.deactivate_routing()
-            except:
-                pass  # Ignore errors during deactivation
-            
-            # Close TCP connection
-            self.session.disconnect()
-            self.session = None
-        
-        self.connected = False
-        return True
-
-# Usage in GUI
-def on_disconnect_button_click():
-    controller.disconnect()
-    update_status("Disconnected")
-    disable_send_button()
-    disable_disconnect_button()
-    enable_connect_button()
+# Phải gọi sau connect(), trước send_diagnostic()
+if session.activate_routing():
+    print("Routing activated, ready to send UDS")
+else:
+    print("Routing activation failed")
+    session.disconnect()
 ```
 
-#### 4. Send UDS Command (Send Button)
+**⚠️ Important:** Bắt buộc phải activate routing trước khi gửi UDS commands!
 
-**GUI Action:** User enters UDS payload and clicks "Send"
+---
 
-**Backend API:**
+### 4. Send UDS - Gửi lệnh chẩn đoán
+
+**API:** `session.send_diagnostic(uds_payload)`
+
+**Input:**
 ```python
-class DoIPController:
-    def send_uds(self, uds_payload):
-        """
-        Send UDS diagnostic command.
-        
-        Args:
-            uds_payload: UDS payload as bytes (e.g., bytes([0x22, 0xF1, 0x90]))
-        
-        Returns:
-            dict: Response with keys: success, src_addr, tgt_addr, uds_data
-                  or None on timeout
-        
-        Raises:
-            ConnectionError: If not connected or connection lost
-        """
-        if not self.connected or not self.session:
-            raise ConnectionError("Not connected")
-        
-        try:
-            # Send UDS diagnostic message
-            self.session.send_diagnostic(uds_payload)
-            
-            # Receive response (with timeout from session config)
-            response = self.session.recv_diagnostic_response()
-            
-            if response:
-                src_addr, tgt_addr, uds_data = response
-                return {
-                    'success': True,
-                    'src_addr': src_addr,
-                    'tgt_addr': tgt_addr,
-                    'uds_data': uds_data,
-                    'is_positive': uds_data[0] != 0x7F if uds_data else False
-                }
-            else:
-                return None  # Timeout
-                
-        except OSError as e:
-            # Connection lost
-            self.connected = False
-            raise ConnectionError(f"Send failed: {e}")
-
-# Usage in GUI
-def on_send_button_click():
-    uds_hex = uds_entry.get_text()  # e.g., "22F190"
-    
-    try:
-        uds_payload = bytes.fromhex(uds_hex)
-    except ValueError:
-        show_error("Invalid hex format")
-        return
-    
-    try:
-        show_status("Sending...")
-        response = controller.send_uds(uds_payload)
-        
-        if response:
-            display_response(response)
-        else:
-            show_warning("No response (timeout)")
-            
-    except ConnectionError as e:
-        show_error(f"Error: {e}")
-        on_disconnect_button_click()  # Auto-disconnect on error
+uds_payload: bytes  # UDS command as bytes
+# VD: bytes([0x22, 0xF1, 0x90])  # Read DID F190
+# VD: bytes.fromhex("22F190")     # From hex string
 ```
 
-#### 5. Parse and Display Response
-
-**Backend API:**
+**Output:**
 ```python
-def parse_uds_response(uds_data):
-    """
-    Parse UDS response for display.
-    
-    Args:
-        uds_data: Response bytes
-    
-    Returns:
-        dict: Parsed response info
-    """
-    if not uds_data:
-        return {'type': 'empty'}
-    
-    service_id = uds_data[0]
-    
-    # Negative response (0x7F + requested_sid + nrc)
-    if service_id == 0x7F:
-        if len(uds_data) >= 3:
-            return {
-                'type': 'negative',
-                'requested_service': uds_data[1],
-                'nrc': uds_data[2],
-                'nrc_name': get_nrc_name(uds_data[2]),
-                'raw': uds_data.hex().upper()
-            }
-    
-    # Positive response
-    return {
-        'type': 'positive',
-        'service_id': service_id,
-        'data': uds_data[1:],
-        'raw': uds_data.hex().upper()
-    }
+int  # Number of bytes sent
+```
 
-def get_nrc_name(nrc):
-    """Get human-readable NRC name"""
+**Example:**
+```python
+# Gửi Read DID F190
+uds_cmd = bytes.fromhex("22F190")
+sent = session.send_diagnostic(uds_cmd)
+print(f"Sent {sent} bytes")
+```
+
+---
+
+### 5. Receive Response - Nhận response
+
+**API:** `session.recv_diagnostic_response()`
+
+**Input:** None (dùng timeout từ session config)
+
+**Output:**
+```python
+# Success: tuple of (src_addr, tgt_addr, uds_data)
+(0x1000, 0x0E00, b'\x62\xF1\x90...')
+
+# Timeout: None
+```
+
+**Example:**
+```python
+# Gửi và nhận
+session.send_diagnostic(bytes.fromhex("22F190"))
+response = session.recv_diagnostic_response()
+
+if response:
+    src, tgt, data = response
+    print(f"Response from 0x{src:04X}: {data.hex().upper()}")
+    
+    # Check positive/negative
+    if data[0] == 0x7F:
+        print(f"❌ Negative response, error code: 0x{data[2]:02X}")
+    else:
+        print(f"✅ Positive response, service: 0x{data[0]:02X}")
+else:
+    print("⚠ Timeout - no response")
+```
+
+---
+
+### 6. Disconnect - Ngắt kết nối
+
+**API:** `session.disconnect()` và `session.deactivate_routing()`
+
+**Input:** None
+
+**Output:** None
+
+**Example:**
+```python
+# Optional: deactivate routing trước
+try:
+    session.deactivate_routing()
+except:
+    pass
+
+# Close TCP connection
+session.disconnect()
+```
+
+---
+
+### Parse UDS Response
+
+**Positive Response:**
+```python
+data = b'\x62\xF1\x90\x12\x34\x56\x78'
+# [0] = 0x62 = Positive response to service 0x22
+# [1:] = Data bytes
+service_id = data[0]
+response_data = data[1:]
+```
+
+**Negative Response:**
+```python
+data = b'\x7F\x22\x31'
+# [0] = 0x7F = Negative response
+# [1] = 0x22 = Requested service
+# [2] = 0x31 = Error code (NRC)
+
+if data[0] == 0x7F:
+    requested_service = data[1]
+    nrc = data[2]
+    
+    # Common NRC codes
     nrc_names = {
         0x10: "General Reject",
         0x11: "Service Not Supported",
@@ -727,221 +659,90 @@ def get_nrc_name(nrc):
         0x22: "Conditions Not Correct",
         0x31: "Request Out Of Range",
         0x33: "Security Access Denied",
-        0x78: "Response Pending",
+        0x78: "Response Pending"
     }
-    return nrc_names.get(nrc, f"Unknown (0x{nrc:02X})")
-
-# Usage in GUI
-def display_response(response):
-    """Display response in GUI"""
-    parsed = parse_uds_response(response['uds_data'])
-    
-    # Update response display
-    response_text.clear()
-    response_text.append(f"Source: 0x{response['src_addr']:04X}")
-    response_text.append(f"Target: 0x{response['tgt_addr']:04X}")
-    response_text.append(f"Raw: {parsed['raw']}")
-    
-    if parsed['type'] == 'negative':
-        response_text.append(f"\n❌ Negative Response")
-        response_text.append(f"   Service: 0x{parsed['requested_service']:02X}")
-        response_text.append(f"   NRC: 0x{parsed['nrc']:02X} - {parsed['nrc_name']}")
-    elif parsed['type'] == 'positive':
-        response_text.append(f"\n✅ Positive Response")
-        response_text.append(f"   Service: 0x{parsed['service_id']:02X}")
-        response_text.append(f"   Data: {parsed['data'].hex().upper()}")
 ```
 
-#### 6. Complete GUI Example
+---
 
-**Full integration example:**
+### Complete Example
 
 ```python
 from fdoip import DoIPSession, DoIPHeader
 import socket
-import time
 
-class DoIPGUI:
-    """Complete GUI controller example"""
+# 1. SCAN
+def scan_devices():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.bind(("", 13400))
+    sock.settimeout(0.5)
     
-    def __init__(self):
-        self.controller = DoIPController()
-        self.devices = []
+    request = DoIPHeader(payload_type=0x0001).build(0)
+    sock.sendto(request, ("255.255.255.255", 13400))
     
-    # === Button Handlers ===
-    
-    def on_scan_clicked(self):
-        """Scan button handler"""
-        self.status_label.set_text("Scanning...")
-        self.scan_button.set_enabled(False)
-        
-        # Run scan in background thread to avoid blocking UI
-        def scan_thread():
-            try:
-                self.devices = scan_devices(timeout=10.0)
-                # Update UI in main thread
-                self.update_ui(lambda: self.populate_device_list(self.devices))
-            finally:
-                self.update_ui(lambda: self.scan_button.set_enabled(True))
-        
-        import threading
-        threading.Thread(target=scan_thread, daemon=True).start()
-    
-    def on_connect_clicked(self):
-        """Connect button handler"""
-        selected = self.device_list.get_selected()
-        if not selected:
-            self.show_error("Please select a device")
-            return
-        
-        ip = selected['ip']
-        src = int(self.source_entry.get_text(), 16)
-        tgt = int(self.target_entry.get_text(), 16)
-        
+    import time
+    devices = {}
+    end = time.time() + 10
+    while time.time() < end:
         try:
-            if self.controller.connect(ip, src, tgt):
-                self.status_label.set_text(f"Connected to {ip}")
-                self.connect_button.set_enabled(False)
-                self.disconnect_button.set_enabled(True)
-                self.send_button.set_enabled(True)
-        except Exception as e:
-            self.show_error(f"Connection failed: {e}")
-    
-    def on_disconnect_clicked(self):
-        """Disconnect button handler"""
-        self.controller.disconnect()
-        self.status_label.set_text("Disconnected")
-        self.connect_button.set_enabled(True)
-        self.disconnect_button.set_enabled(False)
-        self.send_button.set_enabled(False)
-    
-    def on_send_clicked(self):
-        """Send button handler"""
-        uds_hex = self.uds_entry.get_text()
-        
-        try:
-            uds_payload = bytes.fromhex(uds_hex)
-        except ValueError:
-            self.show_error("Invalid hex format")
-            return
-        
-        try:
-            response = self.controller.send_uds(uds_payload)
-            if response:
-                self.display_response(response)
-                self.add_to_history(uds_hex, response)
-            else:
-                self.show_warning("No response (timeout)")
-        except ConnectionError as e:
-            self.show_error(f"Send error: {e}")
-            self.on_disconnect_clicked()
-    
-    # === Helper Methods ===
-    
-    def populate_device_list(self, devices):
-        """Populate device list widget"""
-        self.device_list.clear()
-        for ip, info in devices:
-            item = f"{ip} - VIN: {info['vin']} - LA: 0x{info['logical_addr']:04X}"
-            self.device_list.add_item(ip, info, display=item)
-        self.status_label.set_text(f"Found {len(devices)} device(s)")
-    
-    def display_response(self, response):
-        """Display response in GUI"""
-        parsed = parse_uds_response(response['uds_data'])
-        
-        text = f"Response from 0x{response['src_addr']:04X}:\n"
-        text += f"Raw: {parsed['raw']}\n\n"
-        
-        if parsed['type'] == 'negative':
-            text += f"❌ Negative Response\n"
-            text += f"NRC: 0x{parsed['nrc']:02X} - {parsed['nrc_name']}"
-        else:
-            text += f"✅ Positive Response\n"
-            text += f"Service: 0x{parsed['service_id']:02X}\n"
-            text += f"Data: {parsed['data'].hex().upper()}"
-        
-        self.response_text.set_text(text)
-    
-    def add_to_history(self, request, response):
-        """Add to command history"""
-        timestamp = time.strftime("%H:%M:%S")
-        parsed = parse_uds_response(response['uds_data'])
-        status = "✅" if parsed['type'] == 'positive' else "❌"
-        
-        self.history_list.add_item(f"[{timestamp}] {status} {request} → {parsed['raw'][:20]}...")
+            data, addr = sock.recvfrom(4096)
+            header, payload = DoIPHeader.parse(data)
+            if header.payload_type == 0x0004:
+                devices[addr[0]] = {
+                    'vin': payload[0:17].decode('ascii').strip('\x00'),
+                    'logical_addr': int.from_bytes(payload[17:19], 'big')
+                }
+        except socket.timeout:
+            continue
+    sock.close()
+    return devices
 
-# Initialize GUI
-gui = DoIPGUI()
+# 2. CONNECT
+devices = scan_devices()
+ip = list(devices.keys())[0]
+
+session = DoIPSession(
+    host=ip,
+    source_address=0x0E00,
+    target_address=0x1000,
+    timeout=3.0
+)
+
+session.connect()
+
+if not session.activate_routing():
+    print("Routing failed!")
+    session.disconnect()
+    exit()
+
+# 3. SEND UDS
+uds_cmd = bytes.fromhex("22F190")  # Read DID F190
+session.send_diagnostic(uds_cmd)
+
+response = session.recv_diagnostic_response()
+if response:
+    src, tgt, data = response
+    print(f"Response: {data.hex().upper()}")
+    
+    if data[0] == 0x7F:
+        print(f"Negative response: NRC 0x{data[2]:02X}")
+    else:
+        print(f"Positive response: {data[1:].hex().upper()}")
+else:
+    print("Timeout")
+
+# 4. DISCONNECT
+session.deactivate_routing()
+session.disconnect()
 ```
 
-### Key Points for GUI Integration
+---
 
-1. **Thread Safety**: Run scan and send operations in background threads to avoid blocking UI
-2. **Error Handling**: Always wrap API calls in try-except and show errors to user
-3. **State Management**: Track connection state and enable/disable buttons accordingly
-4. **Response Parsing**: Use helper functions to parse and display responses clearly
-5. **Timeout Handling**: Handle None responses (timeouts) gracefully
-6. **Auto-Disconnect**: Disconnect automatically on connection errors
+### Tips
 
-### Quick Reference Table
+- **Threading:** Chạy scan/send trong background thread để tránh freeze GUI
+- **Timeout:** `recv_diagnostic_response()` trả về `None` = timeout (không phải exception)
+- **Error Handling:** Wrap API calls trong `try-except`
+- **Routing:** Luôn gọi `activate_routing()` sau `connect()` và trước `send_diagnostic()`
 
-| GUI Action | Backend API | Notes |
-|------------|-------------|-------|
-| Scan Devices | `scan_devices(timeout)` | UDP broadcast, returns list of (ip, info) |
-| Connect | `session.connect()` + `session.activate_routing()` | Establish TCP + activate DoIP routing |
-| Disconnect | `session.deactivate_routing()` + `session.disconnect()` | Deactivate routing + close TCP |
-| Send UDS | `session.send_diagnostic(payload)` | Send diagnostic message |
-| Receive Response | `session.recv_diagnostic_response()` | Returns (src, tgt, uds_data) or None |
-| Check Connection | `session.is_connected()` | Returns bool |
-
-### Send Workflow (Low-Level)
-```python
-# 1. Build the layer chain once
-eth = EthernetLayer(src_mac, dst_mac)
-ip = IPv4Layer(eth, src_ip, dst_ip)
-udp = UDPLayer(ip, src_port, dst_port)
-doip = DoIPLayer(udp)
-uds = UDSLayer(doip)
-
-# 2. Build frame bytes
-uds_msg = UDSMessage(service_id=0x22, data=bytes.fromhex("F190"))
-frame_bytes = uds.send(uds_msg)
-
-# 3. Send via your transport layer
-socket.send(frame_bytes)  # Your UI's socket/interface
-```
-
-### Receive Workflow
-```python
-# 1. Receive raw bytes
-frame_bytes = socket.recv(4096)  # Your UI's socket/interface
-
-# 2. Parse through all layers
-uds_msg = uds.parse(frame_bytes)
-
-# 3. Access data at any layer
-print(f"UDS Service: 0x{uds_msg.service_id:02X}")
-print(f"UDS Data: {uds_msg.data.hex()}")
-print(f"Source IP: {bytes_to_ip(uds_msg.doip.udp.ip.header.src_ip)}")
-print(f"Source MAC: {bytes_to_mac(uds_msg.doip.udp.ip.eth.header.src_mac)}")
-```
-
-### Error Handling
-```python
-try:
-    uds_msg = uds.parse(frame_bytes)
-except ValueError as e:
-    print(f"Parse error: {e}")
-    # Handle malformed packet
-```
-
-### Dynamic Configuration
-```python
-# Change destination on the fly
-ip.dst_ip = ip_to_bytes("192.168.0.30")
-new_frame = uds.send(uds_msg)
-
-# Change DoIP payload type
-frame = doip.send(payload, payload_type=0x8002)  # Routing activation
-```

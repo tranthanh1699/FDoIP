@@ -8,13 +8,17 @@ import struct
 from typing import Optional, Tuple
 
 from .DoIP import DoIPHeader, DIAGNOSTIC_MESSAGE
-
-
-# DoIP Payload Types
-ROUTING_ACTIVATION_REQUEST = 0x0005
-ROUTING_ACTIVATION_RESPONSE = 0x0006
-ALIVE_CHECK_REQUEST = 0x0007
-ALIVE_CHECK_RESPONSE = 0x0008
+from .constants import (
+    DOIP_TCP_PORT,
+    DOIP_ROUTING_ACTIVATION_REQUEST,
+    DOIP_ROUTING_ACTIVATION_RESPONSE,
+    DOIP_ALIVE_CHECK_REQUEST,
+    DOIP_ALIVE_CHECK_RESPONSE,
+    ROUTING_ACTIVATION_TYPE_DEFAULT,
+    ROUTING_ACTIVATION_RESPONSE_SUCCESS,
+    DEFAULT_TCP_TIMEOUT,
+    DEFAULT_TCP_BUFFER_SIZE,
+)
 
 
 class DoIPSession:
@@ -26,10 +30,10 @@ class DoIPSession:
     def __init__(
         self,
         host: str,
-        port: int = 13400,
+        port: int = DOIP_TCP_PORT,
         source_address: int = 0x0E00,
         target_address: int = 0x1000,
-        timeout: float = 2.0,
+        timeout: float = DEFAULT_TCP_TIMEOUT,
     ):
         """
         Initialize DoIP session configuration.
@@ -39,7 +43,7 @@ class DoIPSession:
             port: DoIP TCP port (default: 13400)
             source_address: Source logical address (default: 0x0E00)
             target_address: Target logical address (default: 0x1000)
-            timeout: Socket timeout in seconds
+            timeout: Socket timeout in seconds (default: 3.0)
         """
         self.host = host
         self.port = port
@@ -106,12 +110,12 @@ class DoIPSession:
         )
 
         # Send request
-        self.send_doip_raw(payload, payload_type=ROUTING_ACTIVATION_REQUEST)
+        self.send_doip_raw(payload, payload_type=DOIP_ROUTING_ACTIVATION_REQUEST)
 
         # Wait for response
         header, resp_payload = self.recv_doip_message()
 
-        if not header or header.payload_type != ROUTING_ACTIVATION_RESPONSE:
+        if not header or header.payload_type != DOIP_ROUTING_ACTIVATION_RESPONSE:
             return False
 
         # Parse response (at least 9 bytes expected)
@@ -142,12 +146,12 @@ class DoIPSession:
         )
 
         # Send request
-        self.send_doip_raw(payload, payload_type=ROUTING_ACTIVATION_REQUEST)
+        self.send_doip_raw(payload, payload_type=DOIP_ROUTING_ACTIVATION_REQUEST)
 
         # Wait for response
         header, resp_payload = self.recv_doip_message()
 
-        if not header or header.payload_type != ROUTING_ACTIVATION_RESPONSE:
+        if not header or header.payload_type != DOIP_ROUTING_ACTIVATION_RESPONSE:
             return False
 
         return True
@@ -167,7 +171,7 @@ class DoIPSession:
 
         # Alive check response has source address as payload
         payload = struct.pack("!H", self.source_address)
-        return self.send_doip_raw(payload, payload_type=ALIVE_CHECK_RESPONSE)
+        return self.send_doip_raw(payload, payload_type=DOIP_ALIVE_CHECK_RESPONSE)
 
     def is_connected(self) -> bool:
         """Check if session is connected."""

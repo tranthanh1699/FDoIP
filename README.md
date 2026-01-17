@@ -1,9 +1,64 @@
 # FDoIP - DoIP Library for Python
 
+[![Python](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Status](https://img.shields.io/badge/status-production--ready-brightgreen.svg)]()
+
 Python library implementing **DoIP (Diagnostics over IP)** and **UDS (Unified Diagnostic Services)** protocols for automotive ECU diagnostics.
 
 **Protocol Stack**: Ethernet → IPv4 → UDP/TCP → DoIP → UDS  
 **Standards**: ISO 13400 (DoIP), ISO 14229 (UDS)
+
+## ✨ Features
+
+- ✅ **Full DoIP Protocol Support** (ISO 13400)
+  - Vehicle identification via UDP
+  - Routing activation with all response codes
+  - Automatic alive check handling
+  - Diagnostic message exchange
+
+- ✅ **Production-Ready Error Handling**
+  - Custom exceptions for each error type
+  - Clear, actionable error messages
+  - Graceful degradation (no crashes)
+  - Comprehensive logging
+
+- ✅ **Developer-Friendly API**
+  - Simple, intuitive interface
+  - Type hints throughout
+  - Context manager support
+  - Extensive documentation
+
+- ✅ **Robust Validation**
+  - Address range validation (0x0000-0xFFFF)
+  - Input sanitization
+  - Protocol compliance checks
+  - Early error detection
+
+- ✅ **CLI Tool Included**
+  - Interactive mode (scan → connect → send UDS)
+  - Batch mode for automation
+  - User-friendly error messages
+  - Logging integration
+
+---
+
+## 📖 Table of Contents
+
+- [Installation](#installation)
+- [Quick Reference](#-quick-reference)
+- [Quick Start](#quick-start)
+- [CLI Tool](#cli-tool)
+- [API Reference](#api-reference-for-frontend-integration)
+- [Error Handling](#error-handling)
+- [Logging](#logging)
+- [Advanced Usage](#advanced-usage)
+- [What's New](#whats-new)
+- [API Changes & Migration](#api-changes--migration)
+- [Best Practices](#best-practices)
+- [Troubleshooting](#troubleshooting)
+- [Testing](#testing)
+- [Contributing](#contributing)
 
 ---
 
@@ -16,6 +71,28 @@ pip install -r requirements.txt
 ```
 
 **Requirements**: Python 3.7+
+
+---
+
+## 📚 Quick Reference
+
+| Task | Code |
+|------|------|
+| **Scan network** | `devices = scan_devices()` |
+| **Create session** | `session = DoIPSession(host="192.168.1.10")` |
+| **Connect** | `session.connect()` |
+| **Activate routing** | `session.activate_routing()` |
+| **Send diagnostic** | `session.send_diagnostic(bytes.fromhex("22F190"))` |
+| **Receive response** | `response = session.recv_diagnostic_response()` |
+| **Disconnect** | `session.disconnect()` |
+| **Check routing** | `if session.routing_active: ...` |
+| **Enable logging** | `logging.basicConfig(level=logging.INFO)` |
+
+**Common UDS Commands:**
+- Read VIN: `22F190`
+- Read DTC: `1902AF`
+- Clear DTC: `14FFFFFF`
+- Tester Present: `3E00`
 
 ---
 
@@ -132,6 +209,28 @@ DoIPSession(
 | `send_diagnostic(bytes)` | Send UDS command | `int` (bytes sent) |
 | `recv_diagnostic_response()` | Receive UDS response | `(src, tgt, data)` or `None` |
 
+**Properties:**
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `routing_active` | `bool` | Current routing activation status |
+| `host` | `str` | Target ECU IP address |
+| `port` | `int` | DoIP TCP port (default: 13400) |
+| `source_address` | `int` | Tester logical address |
+| `target_address` | `int` | ECU logical address |
+| `timeout` | `float` | Socket timeout in seconds |
+
+**Exceptions Raised:**
+
+| Exception | When Raised |
+|-----------|-------------|
+| `InvalidAddressError` | Address out of range (0x0000-0xFFFF) |
+| `ConnectionError` | Cannot connect to ECU |
+| `DiagnosticNackError` | ECU rejects diagnostic message |
+| `RoutingActivationError` | Routing activation fails |
+| `DoIPProtocolError` | Protocol-level error |
+| `OSError` | Network/socket error |
+
 **Example:**
 ```python
 session = DoIPSession(host="192.168.1.10")
@@ -151,6 +250,81 @@ try:
     
 finally:
     session.disconnect()
+```
+
+---
+
+### Exported APIs
+
+The `fdoip` package exports the following public APIs:
+
+#### Core Classes
+```python
+from fdoip import (
+    DoIPSession,      # Main session management class
+    DoIPScanner,      # Low-level scanner (use scan_devices() instead)
+    scan_devices,     # High-level device discovery function
+)
+```
+
+#### Exceptions
+```python
+from fdoip import (
+    InvalidAddressError,      # Address validation errors (new in v1.1)
+    DoIPProtocolError,        # Base DoIP protocol error
+    DiagnosticNackError,      # ECU diagnostic rejection
+    RoutingActivationError,   # Routing activation failure
+    GenericHeaderNackError,   # DoIP header errors
+)
+```
+
+#### Protocol Layers (Advanced)
+```python
+from fdoip import (
+    DoIPHeader,        # DoIP header parsing/building
+    DoIPMessage,       # Complete DoIP message
+    DoIPLayer,         # DoIP protocol layer
+    UDSMessage,        # UDS message
+    UDSLayer,          # UDS protocol layer
+)
+```
+
+#### Network Layers (Low-Level)
+```python
+from fdoip import (
+    EthernetHeader, EthernetFrame, EthernetLayer,
+    IPv4Header, IPv4Packet, IPv4Layer,
+    UDPHeader, UDPPacket, UDPLayer,
+)
+```
+
+#### Constants
+```python
+from fdoip import constants
+
+# Common constants:
+constants.DOIP_TCP_PORT                    # 13400
+constants.DOIP_UDP_PORT                    # 13400
+constants.DOIP_DIAGNOSTIC_MESSAGE          # 0x8001
+constants.DOIP_ROUTING_ACTIVATION_REQUEST  # 0x0005
+constants.DEFAULT_TCP_TIMEOUT              # 3.0 seconds
+```
+
+**Recommended Import Pattern:**
+```python
+# For most use cases:
+from fdoip import DoIPSession, scan_devices
+
+# For error handling:
+from fdoip import (
+    DoIPSession,
+    InvalidAddressError,
+    DiagnosticNackError,
+    RoutingActivationError,
+)
+
+# For advanced protocol work:
+from fdoip import DoIPHeader, DoIPMessage, constants
 ```
 
 ---
@@ -332,6 +506,29 @@ python main.py interactive
 5. Send multiple UDS commands
 6. Type 'q' to quit or 'd' to disconnect
 
+**Error Handling in Interactive Mode:**
+
+The CLI automatically handles all DoIP protocol errors without crashing:
+
+```bash
+UDS command (hex) [22F190]: 22F190
+→ Sending: 22F190
+✗ DoIP NACK: Target Unreachable (0x06)
+  NACK Code: 0x06
+  Source: 0x1201, Target: 0x0E80
+  Hint: Check target address or network configuration
+
+# Program continues - you can try another command
+UDS command (hex) [22F190]: _
+```
+
+**Handled Errors:**
+- `DiagnosticNackError` - ECU rejected message (wrong address, unreachable, etc.)
+- `RoutingActivationError` - Routing deactivated unexpectedly
+- `DoIPProtocolError` - Generic DoIP protocol errors
+- `ConnectionError` - Network connection issues
+- All errors show helpful hints and allow retry
+
 ### Scan Mode
 
 ```bash
@@ -381,6 +578,873 @@ Application:  UDS Layer → DoIP Layer
 Transport:    TCP/UDP Layer
 Network:      IPv4 Layer
 Data Link:    Ethernet Layer
+```
+
+---
+
+## Error Handling
+
+FDoIP provides custom exception classes for different protocol-level errors, allowing you to handle specific failure scenarios gracefully.
+
+### Exception Hierarchy
+
+```python
+Exception
+  ├── ValueError
+  │     └── InvalidAddressError (invalid DoIP address)
+  └── DoIPProtocolError (base for all DoIP errors)
+        ├── DiagnosticNackError (diagnostic message rejected)
+        ├── RoutingActivationError (routing activation failed)
+        └── GenericHeaderNackError (DoIP header error)
+```
+
+### Custom Exceptions
+
+#### `InvalidAddressError`
+Raised when a DoIP address is invalid (not in range 0x0000-0xFFFF).
+
+**When raised:**
+- Address is negative
+- Address exceeds 0xFFFF (65535)
+- Address is not an integer
+
+**Attributes:**
+- `address_type`: Type of address ('source' or 'target')
+- `invalid_value`: The invalid value provided
+
+**Example:**
+```python
+from fdoip import DoIPSession, InvalidAddressError
+
+try:
+    # Invalid address (out of range)
+    session = DoIPSession(
+        host="192.168.1.10",
+        source_address=0x123456,  # Too large!
+        target_address=0x1000
+    )
+except InvalidAddressError as e:
+    print(f"Address error: {e}")
+    print(f"Type: {e.address_type}")
+    print(f"Invalid value: {e.invalid_value}")
+    # Output: Invalid source address: 0x123456 (1193046). 
+    #         Must be in range 0x0000-0xFFFF (0-65535).
+
+try:
+    # Invalid address (wrong type)
+    session = DoIPSession(
+        host="192.168.1.10",
+        source_address="0x0E00",  # String, not int!
+        target_address=0x1000
+    )
+except InvalidAddressError as e:
+    print(f"Address error: {e}")
+    # Output: Invalid source address: '0x0E00'. 
+    #         Must be an integer, not str.
+```
+
+**Best Practice - Validate User Input:**
+```python
+def get_validated_address(user_input: str, address_type: str) -> int:
+    """
+    Safely convert user input to validated DoIP address.
+    
+    Args:
+        user_input: Hex string from user (e.g., "0x0E00", "1000")
+        address_type: 'source' or 'target'
+    
+    Returns:
+        int: Validated address (0x0000-0xFFFF)
+    
+    Raises:
+        ValueError: If input is invalid
+    """
+    try:
+        # Remove common prefixes and spaces
+        cleaned = user_input.replace(" ", "").replace("0x", "").replace("0X", "")
+        
+        # Convert to int
+        value = int(cleaned, 16)
+        
+        # Validate range
+        if value < 0 or value > 0xFFFF:
+            raise ValueError(
+                f"Address 0x{value:X} out of range. "
+                f"Valid: 0x0000-0xFFFF"
+            )
+        
+        return value
+        
+    except ValueError as e:
+        raise ValueError(f"Invalid {address_type} address '{user_input}': {e}")
+
+# Usage
+try:
+    src = get_validated_address(user_input="0x0E00", address_type="source")
+    tgt = get_validated_address(user_input="1000", address_type="target")
+    
+    session = DoIPSession(host="192.168.1.10", source_address=src, target_address=tgt)
+except ValueError as e:
+    print(f"Validation error: {e}")
+```
+
+#### `DoIPProtocolError`
+Base exception for all DoIP protocol errors.
+
+```python
+from fdoip import DoIPProtocolError
+
+try:
+    # DoIP operations
+    pass
+except DoIPProtocolError as e:
+    print(f"DoIP error: {e}")
+    print(f"NACK code: 0x{e.nack_code:02X}" if e.nack_code else "No code")
+```
+
+#### `DiagnosticNackError`
+Raised when ECU rejects a diagnostic message (DoIP payload type 0x8003).
+
+**Attributes:**
+- `nack_code`: NACK code (0x02-0x08)
+- `src_addr`: Source logical address
+- `tgt_addr`: Target logical address
+
+**NACK Codes (ISO 13400 Table 26):**
+
+| Code | Description |
+|------|-------------|
+| `0x02` | Invalid Source Address |
+| `0x03` | Unknown Target Address |
+| `0x04` | Diagnostic Message Too Large |
+| `0x05` | Out of Memory |
+| `0x06` | Target Unreachable |
+| `0x07` | Unknown Network |
+| `0x08` | Transport Protocol Error |
+
+**Example:**
+```python
+from fdoip import DoIPSession, DiagnosticNackError
+
+session = DoIPSession(host="192.168.1.10")
+session.connect()
+session.activate_routing()
+
+try:
+    # Send diagnostic message
+    session.send_diagnostic(bytes.fromhex("22F190"))
+    response = session.recv_diagnostic_response()
+    
+except DiagnosticNackError as e:
+    print(f"ECU rejected message: {e}")
+    print(f"NACK Code: 0x{e.nack_code:02X}")
+    print(f"Source: 0x{e.src_addr:04X}, Target: 0x{e.tgt_addr:04X}")
+    
+    # Handle specific NACK codes
+    if e.nack_code == 0x03:
+        print("Target address not found - check ECU address")
+    elif e.nack_code == 0x04:
+        print("Message too large - reduce payload size")
+```
+
+#### `RoutingActivationError`
+Raised when routing activation is denied (response code != 0x10 or 0x11).
+
+**Attributes:**
+- `response_code`: Response code from ECU (0x00-0x11)
+
+**Response Codes (ISO 13400 Table 49):**
+
+| Code | Description |
+|------|-------------|
+| `0x00` | Denied - Unknown Source Address |
+| `0x01` | Denied - All Sockets Registered Active |
+| `0x02` | Denied - SA Does Not Match |
+| `0x03` | Denied - SA Already Registered |
+| `0x04` | Denied - Missing Authentication |
+| `0x05` | Denied - Rejected Confirmation |
+| `0x06` | Denied - Unsupported Activation Type |
+| `0x07` | Denied - TLS Required |
+| `0x10` | Success - Routing Activated |
+| `0x11` | Success - Confirmation Required |
+
+**Example:**
+```python
+from fdoip import DoIPSession, RoutingActivationError
+
+session = DoIPSession(host="192.168.1.10", source_address=0x0E00)
+
+try:
+    session.connect()
+    session.activate_routing()
+    
+except RoutingActivationError as e:
+    print(f"Routing activation failed: {e}")
+    print(f"Response Code: 0x{e.response_code:02X}")
+    
+    # Handle specific failures
+    if e.response_code == 0x00:
+        print("Unknown source address - check source_address parameter")
+    elif e.response_code == 0x06:
+        print("Unsupported activation type - try different type")
+    elif e.response_code == 0x07:
+        print("TLS required - enable secure connection")
+```
+
+#### `GenericHeaderNackError`
+Raised when DoIP header is invalid (payload type 0x0000).
+
+**Attributes:**
+- `nack_code`: NACK code (0x00-0x04)
+
+**NACK Codes (ISO 13400 Table 19):**
+
+| Code | Description |
+|------|-------------|
+| `0x00` | Incorrect Pattern Format |
+| `0x01` | Unknown Payload Type |
+| `0x02` | Message Too Large |
+| `0x03` | Out of Memory |
+| `0x04` | Invalid Payload Length |
+
+**Example:**
+```python
+from fdoip import DoIPSession, GenericHeaderNackError
+
+try:
+    session.send_diagnostic(large_payload)
+    response = session.recv_diagnostic_response()
+    
+except GenericHeaderNackError as e:
+    print(f"DoIP header error: {e}")
+    
+    if e.nack_code == 0x02:
+        print("Message too large for ECU buffer")
+```
+
+### Complete Error Handling Pattern
+
+```python
+from fdoip import (
+    DoIPSession, 
+    DoIPProtocolError,
+    DiagnosticNackError, 
+    RoutingActivationError,
+    GenericHeaderNackError
+)
+
+session = DoIPSession(host="192.168.1.10")
+
+try:
+    # Connect and activate
+    session.connect()
+    session.activate_routing()
+    
+    # Send diagnostic command
+    session.send_diagnostic(bytes.fromhex("22F190"))
+    
+    # Receive response
+    response = session.recv_diagnostic_response()
+    
+    if response is None:
+        print("Timeout - ECU not responding")
+    else:
+        src, tgt, data = response
+        print(f"Success: {data.hex()}")
+        
+except DiagnosticNackError as e:
+    # Diagnostic message rejected
+    print(f"Diagnostic NACK: {e}")
+    nack_descriptions = {
+        0x02: "Check source address configuration",
+        0x03: "Check target address - ECU not found",
+        0x04: "Reduce message size",
+        0x06: "ECU unreachable - check network",
+    }
+    suggestion = nack_descriptions.get(e.nack_code, "Check ECU documentation")
+    print(f"Suggestion: {suggestion}")
+    
+except RoutingActivationError as e:
+    # Routing activation denied
+    print(f"Routing failed: {e}")
+    if e.response_code == 0x00:
+        print("Try different source address")
+    
+except GenericHeaderNackError as e:
+    # DoIP protocol error
+    print(f"Protocol error: {e}")
+    
+except ConnectionError as e:
+    # TCP connection failed
+    print(f"Connection error: {e}")
+    
+except OSError as e:
+    # Network error
+    print(f"Network error: {e}")
+    
+finally:
+    # Always cleanup
+    session.disconnect()
+```
+
+---
+
+## Logging
+
+FDoIP uses Python's standard `logging` module to provide detailed debug information about protocol operations.
+
+### Enable Logging
+
+**Basic Setup:**
+```python
+import logging
+
+# Enable INFO level logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+
+# Now use FDoIP - logs will be displayed
+from fdoip import DoIPSession
+
+session = DoIPSession(host="192.168.1.10")
+session.connect()
+```
+
+**Output Example:**
+```
+2026-01-17 10:30:15,123 - fdoip.Session - INFO - Connecting to 192.168.1.10:13400...
+2026-01-17 10:30:15,234 - fdoip.Session - INFO - Successfully connected to 192.168.1.10:13400
+2026-01-17 10:30:15,345 - fdoip.Session - INFO - Requesting routing activation (type=0x00)...
+2026-01-17 10:30:15,456 - fdoip.Session - INFO - Routing activation response: Success - Routing Activated [Code: 0x10, Client: 0x0E00, ECU: 0x1000]
+2026-01-17 10:30:15,567 - fdoip.Session - INFO - TX [0x0E00 → 0x1000]: 22F190
+2026-01-17 10:30:15,678 - fdoip.Session - INFO - RX [0x1000 → 0x0E00]: 62F190574241445431323334353637383930313233
+```
+
+### Log Levels
+
+Configure different verbosity levels based on your needs:
+
+```python
+import logging
+
+# CRITICAL - Only critical errors
+logging.basicConfig(level=logging.CRITICAL)
+
+# ERROR - Errors and critical issues
+logging.basicConfig(level=logging.ERROR)
+
+# WARNING - Warnings, errors, and critical
+logging.basicConfig(level=logging.WARNING)
+
+# INFO - General operation info (recommended for development)
+logging.basicConfig(level=logging.INFO)
+
+# DEBUG - Detailed protocol-level information (for debugging)
+logging.basicConfig(level=logging.DEBUG)
+```
+
+### Module-Specific Logging
+
+Control logging for specific FDoIP modules:
+
+```python
+import logging
+
+# Only log FDoIP messages, not other libraries
+logging.basicConfig(level=logging.WARNING)  # Default for everything
+logging.getLogger('fdoip').setLevel(logging.INFO)  # FDoIP at INFO level
+
+# Or control individual modules
+logging.getLogger('fdoip.Session').setLevel(logging.DEBUG)  # Session details
+logging.getLogger('fdoip.Scanner').setLevel(logging.INFO)   # Scanner info only
+```
+
+### Log to File
+
+Save logs to a file for later analysis:
+
+```python
+import logging
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('doip_debug.log'),  # Log to file
+        logging.StreamHandler()                  # Also print to console
+    ]
+)
+
+from fdoip import DoIPSession
+# All operations will be logged to doip_debug.log
+```
+
+### Message Format Examples
+
+**Connection:**
+```
+INFO  - Connecting to 192.168.1.10:13400...
+INFO  - Successfully connected to 192.168.1.10:13400
+DEBUG - Bound to port 13400
+```
+
+**Routing Activation:**
+```
+INFO  - Requesting routing activation (type=0x00)...
+DEBUG - Sent routing activation request: 0E0000000000000
+INFO  - Routing activation response: Success - Routing Activated [Code: 0x10, Client: 0x0E00, ECU: 0x1000]
+INFO  - Routing successfully activated
+```
+
+**Diagnostic Messages:**
+```
+INFO  - TX [0x0E00 → 0x1000]: 22F190
+DEBUG - Sent 12 bytes total (DoIP header + payload)
+DEBUG - Received DoIP message: Type=0x8001, Length=20
+INFO  - RX [0x1000 → 0x0E00]: 62F190574241445431323334353637383930313233
+```
+
+**Alive Check Handling:**
+```
+INFO  - Received Alive Check Request (1/5)
+DEBUG - Sending Alive Check Response (src=0x0E00)
+DEBUG - Sent Alive Check Response: 2 bytes
+```
+
+**Errors:**
+```
+ERROR - Routing activation denied: Denied - Unknown Source Address
+ERROR - Received Diagnostic NACK: code=0x03
+ERROR - Failed to connect to 192.168.1.10:13400: [Errno 111] Connection refused
+```
+
+### Logging Best Practices
+
+1. **Development:** Use `INFO` level to see operations
+```python
+logging.basicConfig(level=logging.INFO)
+```
+
+2. **Debugging:** Use `DEBUG` level to see all protocol details
+```python
+logging.basicConfig(level=logging.DEBUG)
+```
+
+3. **Production:** Use `WARNING` level to only see issues
+```python
+logging.basicConfig(level=logging.WARNING)
+```
+
+4. **Testing:** Log to file for analysis
+```python
+logging.basicConfig(
+    level=logging.DEBUG,
+    filename='test_results.log'
+)
+```
+
+---
+
+## Advanced Usage
+
+### Automatic Alive Check Handling
+
+The library automatically handles DoIP Alive Check Requests from the ECU. You don't need to manually respond.
+
+**How it works:**
+1. ECU sends Alive Check Request (payload type 0x0007)
+2. Library automatically sends Alive Check Response (payload type 0x0008)
+3. Library continues waiting for your expected response
+
+**Example with logging:**
+```python
+import logging
+logging.basicConfig(level=logging.INFO)
+
+from fdoip import DoIPSession
+
+session = DoIPSession(host="192.168.1.10")
+session.connect()
+session.activate_routing()
+
+# Send diagnostic command
+session.send_diagnostic(bytes.fromhex("22F190"))
+
+# Library automatically handles any alive checks during this call
+response = session.recv_diagnostic_response()
+```
+
+**Log output:**
+```
+INFO - TX [0x0E00 → 0x1000]: 22F190
+INFO - Received Alive Check Request (1/5)
+DEBUG - Sending Alive Check Response (src=0x0E00)
+INFO - RX [0x1000 → 0x0E00]: 62F190...
+```
+
+**Configuration:**
+```python
+# Control maximum alive checks to handle automatically
+header, payload = session.recv_doip_message(max_alive_checks=10)
+
+# Or for diagnostic responses
+response = session.recv_diagnostic_response(max_retries=5)
+```
+
+### Routing Activation Response Codes
+
+Understanding what each response code means:
+
+```python
+from fdoip import DoIPSession, RoutingActivationError
+
+session = DoIPSession(host="192.168.1.10", source_address=0x0E00)
+session.connect()
+
+try:
+    session.activate_routing()
+    print("Routing active!")
+    
+except RoutingActivationError as e:
+    code = e.response_code
+    
+    if code == 0x00:
+        print("ECU doesn't recognize source address 0x0E00")
+        print("Solution: Try 0x0E80 or check ECU documentation")
+        
+    elif code == 0x01:
+        print("All diagnostic sockets are already in use")
+        print("Solution: Wait or disconnect other testers")
+        
+    elif code == 0x02:
+        print("Source address doesn't match expected value")
+        print("Solution: Check ECU configuration")
+        
+    elif code == 0x03:
+        print("Source address already registered on another socket")
+        print("Solution: Close other connections first")
+        
+    elif code == 0x04:
+        print("ECU requires authentication first")
+        print("Solution: Perform security access sequence")
+        
+    elif code == 0x06:
+        print("Activation type not supported")
+        print("Solution: Try activation_type=0x00 (default)")
+        
+    elif code == 0x07:
+        print("ECU requires TLS/secure connection")
+        print("Solution: Enable TLS (not yet supported in FDoIP)")
+```
+
+### Routing Activation with Different Types
+
+```python
+from fdoip import DoIPSession
+
+session = DoIPSession(host="192.168.1.10")
+session.connect()
+
+# Default activation (most common)
+session.activate_routing(activation_type=0x00)
+
+# WWH-OBD (regulatory diagnostics)
+session.activate_routing(activation_type=0x01)
+
+# Central Security (requires authentication)
+session.activate_routing(activation_type=0xE0)
+```
+
+### Check Routing Status
+
+```python
+session = DoIPSession(host="192.168.1.10")
+session.connect()
+
+# Check if routing is active
+if session.routing_active:
+    print("Routing is active - can send diagnostics")
+else:
+    print("Need to activate routing first")
+    session.activate_routing()
+
+# Or use property directly
+print(f"Routing status: {session.routing_active}")
+```
+
+### Timeout and Retry Strategies
+
+**Connection Timeout:**
+```python
+# Fast timeout for quick failure detection
+session = DoIPSession(host="192.168.1.10", timeout=1.0)
+
+# Slow timeout for unreliable networks
+session = DoIPSession(host="192.168.1.10", timeout=10.0)
+```
+
+**Diagnostic Response Timeout:**
+```python
+session.send_diagnostic(bytes.fromhex("22F190"))
+
+# Default: returns None on timeout (no exception)
+response = session.recv_diagnostic_response()
+
+if response is None:
+    print("Timeout - ECU did not respond")
+    print(f"Timeout was {session.timeout} seconds")
+else:
+    print("Response received")
+```
+
+**Retry Pattern:**
+```python
+def send_with_retry(session, payload, max_attempts=3):
+    """Send diagnostic with retry on timeout"""
+    for attempt in range(max_attempts):
+        try:
+            session.send_diagnostic(payload)
+            response = session.recv_diagnostic_response()
+            
+            if response is None:
+                print(f"Timeout on attempt {attempt + 1}/{max_attempts}")
+                continue
+            
+            return response  # Success
+            
+        except Exception as e:
+            print(f"Error on attempt {attempt + 1}: {e}")
+            if attempt == max_attempts - 1:
+                raise
+    
+    return None  # All attempts failed
+
+# Usage
+response = send_with_retry(session, bytes.fromhex("22F190"))
+```
+
+### Multiple ECU Addressing
+
+```python
+session = DoIPSession(
+    host="192.168.1.10",
+    source_address=0x0E00,
+    target_address=0x1000  # Default ECU
+)
+
+session.connect()
+session.activate_routing()
+
+# Send to default ECU (0x1000)
+session.send_diagnostic(bytes.fromhex("3E00"))
+
+# Send to different ECU - override target
+session.send_diagnostic(
+    bytes.fromhex("3E00"),
+    tgt_addr=0x1100  # Different ECU
+)
+
+# Send from different source - override source
+session.send_diagnostic(
+    bytes.fromhex("3E00"),
+    src_addr=0x0E80,  # Functional address
+    tgt_addr=0x1200
+)
+```
+
+---
+
+## Troubleshooting
+
+### Common Issues and Solutions
+
+#### 1. Connection Refused
+**Error:** `ConnectionError: Failed to connect to 192.168.1.10:13400`
+
+**Causes:**
+- ECU is not powered on
+- Wrong IP address
+- Network not configured
+- Firewall blocking connection
+
+**Solutions:**
+```python
+# Verify network connectivity
+import subprocess
+subprocess.run(["ping", "-n", "1", "192.168.1.10"])
+
+# Try scanning first
+from fdoip import scan_devices
+devices = scan_devices()
+print(devices)
+
+# Check firewall (Windows PowerShell)
+# netsh advfirewall firewall add rule name="DoIP" dir=in action=allow protocol=TCP localport=13400
+```
+
+#### 2. Routing Activation Failed
+**Error:** `RoutingActivationError: Routing activation failed: Denied - Unknown Source Address (Code: 0x00)`
+
+**Causes:**
+- Wrong source address
+- ECU doesn't recognize tester address
+- Previous session not closed
+
+**Solutions:**
+```python
+# Try common tester addresses
+for src_addr in [0x0E00, 0x0E80, 0x0F00]:
+    try:
+        session = DoIPSession(host="192.168.1.10", source_address=src_addr)
+        session.connect()
+        session.activate_routing()
+        print(f"Success with address 0x{src_addr:04X}")
+        break
+    except RoutingActivationError:
+        print(f"Failed with 0x{src_addr:04X}")
+        session.disconnect()
+```
+
+#### 3. Diagnostic NACK - Unknown Target Address
+**Error:** `DiagnosticNackError: Diagnostic NACK received: Unknown Target Address (Code: 0x03)`
+
+**Causes:**
+- Wrong target ECU address
+- ECU is offline or disconnected
+
+**Solutions:**
+```python
+# Scan to find correct address
+devices = scan_devices()
+for ip, info in devices:
+    print(f"Found ECU at {ip}: address=0x{info['logical_addr']:04X}")
+
+# Use discovered address
+session = DoIPSession(
+    host=ip,
+    target_address=info['logical_addr']
+)
+```
+
+#### 4. Timeout - No Response
+**Symptom:** `recv_diagnostic_response()` returns `None`
+
+**Causes:**
+- ECU is busy
+- Request requires preconditions (e.g., session, security)
+- Message format is incorrect
+- Timeout too short
+
+**Solutions:**
+```python
+# Increase timeout
+session = DoIPSession(host="192.168.1.10", timeout=5.0)
+
+# Check if ECU is alive
+session.send_diagnostic(bytes.fromhex("3E00"))  # Tester Present
+response = session.recv_diagnostic_response()
+
+if response:
+    print("ECU is responding")
+else:
+    print("ECU not responding - check state")
+
+# Enable logging to see what's happening
+import logging
+logging.basicConfig(level=logging.DEBUG)
+```
+
+#### 5. Message Too Large
+**Error:** `DiagnosticNackError: Diagnostic Message Too Large (Code: 0x04)`
+
+**Cause:** Diagnostic payload exceeds ECU buffer size
+
+**Solutions:**
+```python
+# Split large requests into chunks
+def send_large_data(session, data, chunk_size=4000):
+    for i in range(0, len(data), chunk_size):
+        chunk = data[i:i+chunk_size]
+        session.send_diagnostic(chunk)
+        response = session.recv_diagnostic_response()
+        if response is None:
+            return False
+    return True
+
+# Or use Transfer Data service (0x36) for large transfers
+```
+
+### Protocol-Level Debugging
+
+**Enable full logging:**
+```python
+import logging
+
+# Create detailed log file
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s.%(msecs)03d - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
+    handlers=[
+        logging.FileHandler('doip_protocol_debug.log'),
+        logging.StreamHandler()
+    ]
+)
+
+from fdoip import DoIPSession
+
+session = DoIPSession(host="192.168.1.10")
+# All protocol messages will be logged with timestamps
+```
+
+**Analyze with Wireshark:**
+1. Start Wireshark capture on network interface
+2. Filter: `tcp.port == 13400`
+3. Run FDoIP script
+4. Compare Wireshark packets with FDoIP logs
+
+**Check ECU Status:**
+```python
+def check_ecu_health(session):
+    """Verify ECU communication"""
+    try:
+        # 1. Check connection
+        if not session.is_connected():
+            print("❌ Not connected")
+            return False
+        print("✓ TCP connected")
+        
+        # 2. Check routing
+        if not session.routing_active:
+            print("❌ Routing not active")
+            session.activate_routing()
+        print("✓ Routing active")
+        
+        # 3. Send Tester Present
+        session.send_diagnostic(bytes.fromhex("3E00"))
+        response = session.recv_diagnostic_response()
+        
+        if response is None:
+            print("❌ ECU not responding")
+            return False
+        
+        src, tgt, data = response
+        if data[0] == 0x7E:
+            print("✓ ECU responding correctly")
+            return True
+        else:
+            print(f"⚠ Unexpected response: {data.hex()}")
+            return False
+            
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        return False
+
+# Usage
+if check_ecu_health(session):
+    print("ECU is healthy - proceed with diagnostics")
 ```
 
 ---
@@ -1421,6 +2485,462 @@ For GUI quick-access buttons or dropdown menus:
 
 ---
 
+## What's New
+
+### Latest Updates (January 2026)
+
+#### 🎉 Production-Ready Error Handling
+
+**1. Address Validation**
+- ✅ New exception: `InvalidAddressError` 
+- ✅ Early validation in `DoIPSession.__init__()`
+- ✅ Clear error messages with valid ranges
+- ✅ No more cryptic `struct.error` crashes
+
+**2. Comprehensive Exception Handling**
+- ✅ `DiagnosticNackError` - ECU rejection with detailed NACK codes
+- ✅ `RoutingActivationError` - Routing failures with response codes
+- ✅ `DoIPProtocolError` - Generic protocol errors
+- ✅ `GenericHeaderNackError` - Header-level errors
+
+**3. CLI Improvements**
+- ✅ Graceful error recovery (no crashes on NACK)
+- ✅ User-friendly error messages with hints
+- ✅ Smart recovery (continue vs disconnect)
+- ✅ Input validation with helpful prompts
+
+**4. Logging Infrastructure**
+- ✅ Comprehensive logging throughout codebase
+- ✅ DEBUG level for packet dumps (truncated)
+- ✅ INFO level for state changes
+- ✅ ERROR level for failures
+
+---
+
+## API Changes & Migration
+
+### Breaking Changes
+
+**None** - All changes are backwards compatible! ✅
+
+### New APIs
+
+#### 1. InvalidAddressError Exception
+```python
+from fdoip import InvalidAddressError
+
+try:
+    session = DoIPSession(host="192.168.1.10", source_address=0x123456)
+except InvalidAddressError as e:
+    print(f"Invalid address: {e}")
+    print(f"Type: {e.address_type}")  # 'source' or 'target'
+    print(f"Value: {e.invalid_value}")
+```
+
+#### 2. Enhanced DoIPSession Properties
+```python
+session = DoIPSession(host="192.168.1.10")
+session.connect()
+session.activate_routing()
+
+# New property: Check routing status
+if session.routing_active:
+    print("Routing is active")
+
+# Existing methods work as before
+session.send_diagnostic(bytes.fromhex("22F190"))
+```
+
+#### 3. Automatic Alive Check Handling
+```python
+# Alive Check Requests from gateway are now handled automatically
+session.send_diagnostic(bytes.fromhex("22F190"))
+
+# If gateway sends Alive Check during recv, it's handled transparently
+response = session.recv_diagnostic_response()
+# You get the diagnostic response, alive checks handled internally
+```
+
+### Enhanced Error Messages
+
+**Old Behavior:**
+```python
+>>> session = DoIPSession(host="192.168.1.10", source_address=0x123456)
+struct.error: 'H' format requires 0 <= number <= 65535
+```
+
+**New Behavior:**
+```python
+>>> session = DoIPSession(host="192.168.1.10", source_address=0x123456)
+InvalidAddressError: Invalid source address: 0x123456 (1193046). 
+Must be in range 0x0000-0xFFFF (0-65535).
+```
+
+### Migration Guide
+
+No code changes needed! All existing code continues to work.
+
+**Optional Improvements:**
+
+1. **Add Exception Handling:**
+```python
+# Before (still works)
+session = DoIPSession(host="192.168.1.10")
+
+# After (recommended)
+from fdoip import InvalidAddressError
+
+try:
+    session = DoIPSession(host="192.168.1.10", source_address=user_input)
+except InvalidAddressError as e:
+    print(f"Configuration error: {e}")
+```
+
+2. **Enable Logging:**
+```python
+import logging
+
+# See protocol-level details
+logging.basicConfig(level=logging.INFO)
+
+# Or DEBUG for packet dumps
+logging.basicConfig(level=logging.DEBUG)
+```
+
+3. **Handle Protocol Errors:**
+```python
+from fdoip import DiagnosticNackError, RoutingActivationError
+
+try:
+    session.send_diagnostic(bytes.fromhex("22F190"))
+    response = session.recv_diagnostic_response()
+except DiagnosticNackError as e:
+    print(f"ECU rejected: {e}")
+    print(f"NACK Code: 0x{e.nack_code:02X}")
+    # Retry with different parameters
+except RoutingActivationError as e:
+    print(f"Routing failed: {e}")
+    # Reconnect
+```
+
+---
+
+## Best Practices
+
+### 1. Address Validation
+
+**Always validate user input before creating session:**
+
+```python
+def validate_address(value: str, addr_type: str) -> int:
+    """
+    Validate and convert hex string to DoIP address.
+    
+    Raises:
+        ValueError: If address is invalid
+    """
+    try:
+        # Remove prefixes
+        cleaned = value.replace("0x", "").replace("0X", "").strip()
+        address = int(cleaned, 16)
+        
+        # Validate range
+        if not (0x0000 <= address <= 0xFFFF):
+            raise ValueError(
+                f"{addr_type} address 0x{address:X} out of range. "
+                f"Valid: 0x0000-0xFFFF"
+            )
+        
+        return address
+    except ValueError as e:
+        raise ValueError(f"Invalid {addr_type} address: {e}")
+
+# Usage
+try:
+    src = validate_address(user_input, "source")
+    session = DoIPSession(host="192.168.1.10", source_address=src)
+except ValueError as e:
+    print(f"Validation error: {e}")
+```
+
+### 2. Error Handling Pattern
+
+**Use specific exceptions for different scenarios:**
+
+```python
+from fdoip import (
+    DoIPSession,
+    InvalidAddressError,
+    DiagnosticNackError,
+    RoutingActivationError,
+    DoIPProtocolError,
+)
+
+def send_diagnostic_safe(session, payload: bytes) -> Optional[bytes]:
+    """
+    Send diagnostic with comprehensive error handling.
+    
+    Returns:
+        Response data or None on error
+    """
+    try:
+        session.send_diagnostic(payload)
+        response = session.recv_diagnostic_response()
+        
+        if response:
+            src, tgt, data = response
+            return data
+        return None
+    
+    except DiagnosticNackError as e:
+        # ECU rejected - may retry with different params
+        logger.error(f"ECU NACK: {e} (code: 0x{e.nack_code:02X})")
+        return None
+    
+    except RoutingActivationError as e:
+        # Routing failed - need reconnection
+        logger.error(f"Routing error: {e}")
+        session.disconnect()
+        return None
+    
+    except DoIPProtocolError as e:
+        # Protocol error - may recover
+        logger.warning(f"Protocol error: {e}")
+        return None
+    
+    except ConnectionError as e:
+        # Connection lost - reconnect
+        logger.error(f"Connection lost: {e}")
+        session.disconnect()
+        return None
+```
+
+### 3. Logging Configuration
+
+**Set appropriate log levels for different scenarios:**
+
+```python
+import logging
+
+# Development: See everything
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s [%(levelname)s] %(name)s: %(message)s'
+)
+
+# Production: Important events only
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(message)s'
+)
+
+# Production + file logging
+logging.basicConfig(
+    level=logging.INFO,
+    handlers=[
+        logging.FileHandler('fdoip.log'),
+        logging.StreamHandler()
+    ]
+)
+
+# Quiet mode: Errors only
+logging.basicConfig(level=logging.ERROR)
+```
+
+### 4. Connection Management
+
+**Use context manager for automatic cleanup:**
+
+```python
+# Recommended: Automatic cleanup
+with DoIPSession(host="192.168.1.10") as session:
+    session.connect()
+    session.activate_routing()
+    
+    session.send_diagnostic(bytes.fromhex("22F190"))
+    response = session.recv_diagnostic_response()
+# Session automatically disconnected
+
+# Or manual management
+session = DoIPSession(host="192.168.1.10")
+try:
+    session.connect()
+    session.activate_routing()
+    # ... operations ...
+finally:
+    session.disconnect()
+```
+
+### 5. Timeout Configuration
+
+**Set timeouts appropriate for your network:**
+
+```python
+# Local network: Short timeout
+session = DoIPSession(
+    host="192.168.1.10",
+    timeout=1.0  # 1 second
+)
+
+# Remote/slow network: Longer timeout
+session = DoIPSession(
+    host="192.168.1.10",
+    timeout=10.0  # 10 seconds
+)
+
+# Critical operations: Very long timeout
+session = DoIPSession(
+    host="192.168.1.10",
+    timeout=30.0  # 30 seconds (e.g., flash operations)
+)
+```
+
+### 6. Multiple ECU Addressing
+
+**Switch targets dynamically:**
+
+```python
+session = DoIPSession(host="192.168.1.10", source_address=0x0E00)
+session.connect()
+session.activate_routing()
+
+# Send to ECU 1
+session.send_diagnostic(
+    bytes.fromhex("22F190"),
+    tgt_addr=0x1001  # Override target
+)
+response = session.recv_diagnostic_response()
+
+# Send to ECU 2
+session.send_diagnostic(
+    bytes.fromhex("22F190"),
+    tgt_addr=0x1002  # Different target
+)
+response = session.recv_diagnostic_response()
+```
+
+### 7. Retry Strategy
+
+**Implement smart retry for transient failures:**
+
+```python
+import time
+
+def send_with_retry(session, payload: bytes, max_retries: int = 3) -> Optional[bytes]:
+    """Send diagnostic with retry on transient errors."""
+    
+    for attempt in range(max_retries):
+        try:
+            session.send_diagnostic(payload)
+            response = session.recv_diagnostic_response()
+            
+            if response:
+                return response[2]  # Return data
+            
+            # Timeout - retry
+            logger.warning(f"Timeout, retry {attempt + 1}/{max_retries}")
+            time.sleep(0.5 * (attempt + 1))  # Backoff
+            
+        except DiagnosticNackError as e:
+            # Don't retry on explicit rejection
+            logger.error(f"ECU NACK: {e}")
+            return None
+        
+        except DoIPProtocolError as e:
+            # Retry on protocol errors
+            logger.warning(f"Protocol error: {e}, retry {attempt + 1}")
+            time.sleep(0.5 * (attempt + 1))
+    
+    return None
+```
+
+---
+
+## Troubleshooting
+
+### Common Issues
+
+#### 1. "Invalid source address" Error
+
+**Cause:** Address out of valid range (0x0000-0xFFFF)
+
+**Solution:**
+```python
+# ✗ Wrong: Using UDS service ID as address
+session = DoIPSession(host="192.168.1.10", source_address=0x22F190)
+
+# ✓ Correct: Valid DoIP address
+session = DoIPSession(host="192.168.1.10", source_address=0x0E00)
+```
+
+#### 2. CLI Crashes on NACK
+
+**Cause:** Old version without error handling
+
+**Solution:** Update to latest version with comprehensive exception handling. CLI now shows:
+```
+✗ DoIP NACK: Target Unreachable (Code: 0x06)
+  Hint: Check target address or network configuration
+```
+
+#### 3. No Logging Output
+
+**Cause:** Logging not configured
+
+**Solution:**
+```python
+import logging
+logging.basicConfig(level=logging.INFO)  # Enable logging
+```
+
+#### 4. Connection Timeout
+
+**Causes:**
+- ECU not reachable
+- Wrong IP address
+- Firewall blocking port 13400
+
+**Solutions:**
+```python
+# 1. Verify ECU is reachable
+import socket
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+sock.settimeout(1.0)
+try:
+    sock.connect(("192.168.1.10", 13400))
+    print("Port 13400 is open")
+except:
+    print("Cannot reach ECU")
+finally:
+    sock.close()
+
+# 2. Increase timeout
+session = DoIPSession(host="192.168.1.10", timeout=10.0)
+
+# 3. Check firewall
+# Windows: netsh advfirewall firewall add rule name="DoIP" protocol=TCP dir=in localport=13400 action=allow
+```
+
+---
+
+## Testing
+
+See [tests/README.md](tests/README.md) for comprehensive test suite documentation.
+
+**Quick Test:**
+```bash
+# Run error handling demo
+python tests/test_error_handling.py
+
+# Expected output:
+# ✓ Invalid address caught
+# ✓ Connection error handled
+# ✓ NACK error handled
+# ✓ All errors handled gracefully
+```
+
+---
+
 ## Standards Reference
 
 - **ISO 13400**: Road vehicles - Diagnostic communication over Internet Protocol (DoIP)
@@ -1428,6 +2948,15 @@ For GUI quick-access buttons or dropdown menus:
 - **RFC 791**: Internet Protocol (IPv4)
 - **RFC 768**: User Datagram Protocol (UDP)
 - **RFC 793**: Transmission Control Protocol (TCP)
+
+---
+
+## Contributing
+
+1. Follow [.github/copilot-instructions.md](.github/copilot-instructions.md)
+2. All tests in `tests/` directory
+3. Type hints + logging + docstrings required
+4. Test before submitting PR
 
 ---
 

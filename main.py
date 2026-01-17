@@ -6,7 +6,15 @@ import argparse
 import sys
 import logging
 
-from fdoip import DoIPSession, scan_devices, constants
+from fdoip import (
+    DoIPSession, 
+    scan_devices, 
+    constants,
+    DiagnosticNackError,
+    RoutingActivationError,
+    DoIPProtocolError,
+    InvalidAddressError,
+)
 
 # Configure logging
 logging.basicConfig(
@@ -103,21 +111,34 @@ def interactive_mode():
         
         # 4. Connect
         print(f"\n[4] Connecting to {ip}...")
-        session = DoIPSession(
-            host=ip,
-            source_address=src_addr,
-            target_address=tgt_addr
-        )
         
-        session.connect()
-        print("    ✓ TCP connected")
-        
-        if not session.activate_routing():
-            print("    ✗ Routing activation failed")
-            session.disconnect()
+        try:
+            session = DoIPSession(
+                host=ip,
+                source_address=src_addr,
+                target_address=tgt_addr
+            )
+        except Exception as e:
+            print(f"    ✗ Configuration error: {e}")
             return
         
-        print("    ✓ Routing activated")
+        try:
+            session.connect()
+            print("    ✓ TCP connected")
+        except ConnectionError as e:
+            print(f"    ✗ Connection failed: {e}")
+            return
+        
+        try:
+            if not session.activate_routing():
+                print("    ✗ Routing activation failed")
+                session.disconnect()
+                return
+            print("    ✓ Routing activated")
+        except Exception as e:
+            print(f"    ✗ Routing activation error: {e}")
+            session.disconnect()
+            return
         print(f"    Source: 0x{src_addr:04X}, Target: 0x{tgt_addr:04X}")
         
         # 5. UDS command loop
@@ -161,9 +182,45 @@ def interactive_mode():
                 else:
                     print("✗ Timeout - no response")
             
-            except (ConnectionError, OSError) as e:
-                print(f"✗ Error: {e}")
+            except DiagnosticNackError as e:
+                # ECU rejected the diagnostic message at DoIP level
+                print(f"✗ DoIP NACK: {e}")
+                print(f"  NACK Code: 0x{e.nack_code:02X}")
+                print(f"  Source: 0x{e.src_addr:04X}, Target: 0x{e.tgt_addr:04X}")
+                print("  Hint: Check target address or network configuration")
+                # Continue loop - don't disconnect
+                continue
+            
+            except RoutingActivationError as e:
+                # Routing deactivated unexpectedly
+                print(f"✗ Routing Error: {e}")
+                print(f"  Response Code: 0x{e.response_code:02X}")
+                print("  Try reconnecting...")
                 break
+            
+            except DoIPProtocolError as e:
+                # Other DoIP protocol errors (Generic NACK, etc.)
+                print(f"✗ DoIP Protocol Error: {e}")
+                if e.nack_code:
+                    print(f"  NACK Code: 0x{e.nack_code:02X}")
+                print("  Continuing...")
+                continue
+            
+            except (ConnectionError, OSError) as e:
+                print(f"✗ Connection Error: {e}")
+                print("  Connection lost - exiting command loop")
+                break
+            
+            except KeyboardInterrupt:
+                print("\n✗ Interrupted by user")
+                break
+            
+            except Exception as e:
+                # Catch-all for unexpected errors
+                print(f"✗ Unexpected error: {e}")
+                print(f"  Type: {type(e).__name__}")
+                print("  Continuing...")
+                continue
         
         # Cleanup
         if session and session.is_connected():

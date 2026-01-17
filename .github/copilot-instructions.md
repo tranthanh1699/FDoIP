@@ -105,3 +105,9 @@ Khi tạo code mới, Copilot phải:
 - Viết code có type hints, logging, error handling đầy đủ.
 - Giữ kiến trúc module rõ ràng, dễ test.
 - Ưu tiên maintainability, readability, reliability.
+
+## 13) Các file test code và document tes
+- Các file sẽ được tạo trong thư mục test, các document liên quan đến việc test cũng sẽ được tạo trong đó luôn
+- Mọi test code đều phải tuân theo các quy tắc đã nêu ở trên, đặc biệt là không block UI thread và có logging đầy đủ.
+---description: This file provides instructions for using GitHub Copilot to generate code for a Python desktop application
+that communicates with ECUs via DoIP over Ethernet using Qt for the UI.

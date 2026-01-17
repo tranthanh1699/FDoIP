@@ -5,6 +5,13 @@ from .DoIP import DoIPHeader, DoIPMessage, DoIPLayer
 from .UDS import UDSMessage, UDSLayer
 from .Session import DoIPSession
 from .Scanner import DoIPScanner, scan_devices
+from .exceptions import (
+    DoIPProtocolError,
+    DiagnosticNackError,
+    RoutingActivationError,
+    GenericHeaderNackError,
+    InvalidAddressError,
+)
 from . import constants
 
 __all__ = [
@@ -25,5 +32,10 @@ __all__ = [
     "DoIPSession",
     "DoIPScanner",
     "scan_devices",
+    "DoIPProtocolError",
+    "DiagnosticNackError",
+    "RoutingActivationError",
+    "GenericHeaderNackError",
+    "InvalidAddressError",
     "constants",
 ]

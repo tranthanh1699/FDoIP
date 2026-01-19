@@ -27,3 +27,6 @@ Thumbs.db
 
 # Logs folder
 .log/
+
+# Seca tool folder. Currently not uploaded for security reasons.
+seca_tool/

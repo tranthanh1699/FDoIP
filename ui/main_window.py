@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional, List
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread
 from PyQt6.QtGui import QTextCursor, QColor
 
 from .ui_mainwindow import Ui_MainWindow
@@ -14,6 +14,8 @@ import json
 
 from utils.logger import get_logger
 from utils.config import DATA_DIR
+
+from fdoip import scan_devices
 
 @dataclass
 class uiData_Config:
@@ -48,7 +50,6 @@ class MainWindow(QMainWindow):
     """Main application window for DoIP UDS testing."""
     
     # Signals for communication
-    scan_requested    = pyqtSignal()
     connect_requested = pyqtSignal(uiData_Config)
     send_requested    = pyqtSignal(bytes)
     
@@ -110,7 +111,12 @@ class MainWindow(QMainWindow):
     def on_scan_clicked(self):
         """Handle scan button click."""
         self.log_message("Scanning network interfaces...", "INFO")
-        self.scan_requested.emit()
+        self.ui.pushButton_scan.setEnabled(False)
+
+        self.__thread = WorkerThread(scan_devices)
+        self.__thread.finished.connect(lambda: self.ui.pushButton_scan.setEnabled(True))
+        self.__thread.finished.connect(lambda result:self.log_message(f"Scan complete. Found interfaces: {result}", "INFO"))
+        self.__thread.start()
         
     def on_connect_clicked(self):
         """Handle connect button click."""
@@ -448,6 +454,18 @@ class MainWindow(QMainWindow):
             is_connected   = self.is_connected,
             interface_list = [self.ui.comboBox_interface.itemText(i) for i in range(self.ui.comboBox_interface.count())]
         )
+
+class WorkerThread(QThread):
+    finished = pyqtSignal(object)
+
+    def __init__(self, function, *args):
+        super().__init__()
+        self.function = function
+        self.args     = args
+
+    def run(self):
+        result = self.function(*self.args)
+        self.finished.emit(result)
 
 def run():
     """Run the application."""

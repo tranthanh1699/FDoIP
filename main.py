@@ -23,7 +23,6 @@ logging.basicConfig(
     datefmt='%H:%M:%S'
 )
 
-from ui.main_window import run as run_ui
 import socket
 
 def parse_hex(hex_string):
@@ -331,5 +330,4 @@ def main():
 
 
 if __name__ == "__main__":
-    # main()
-    run_ui()
+    main()

@@ -15,7 +15,14 @@ import json
 from utils.logger import get_logger
 from utils.config import DATA_DIR, SECA_TOOL_DIR
 
-from fdoip import scan_devices
+from fdoip import (
+    scan_devices,
+    DoIPSession,
+    DiagnosticNackError,
+    RoutingActivationError,
+    DoIPProtocolError,
+    InvalidAddressError,
+)
 
 @dataclass
 class uiData_Config:
@@ -65,6 +72,9 @@ class MainWindow(QMainWindow):
         
         # Connection state
         self.is_connected = False
+        self.doip_session: Optional[DoIPSession] = None
+        self.worker_thread: Optional[WorkerThread] = None
+        self.scanned_devices: Dict[str, dict] = {}  # Store scan results: {display_name: device_info}
         
         # Initialize UI components
         self._init_ui()
@@ -130,16 +140,72 @@ class MainWindow(QMainWindow):
         
         # Test button
         self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
+        
+        # Device selection
+        self.ui.comboBox_interface.currentTextChanged.connect(self.on_device_selected)
 
     def on_scan_clicked(self):
         """Handle scan button click."""
-        self.log_message("Scanning network interfaces...", "INFO")
+        self.log_message("Scanning for DoIP devices...", "INFO")
         self.ui.pushButton_scan.setEnabled(False)
 
-        self.__thread = WorkerThread(scan_devices)
-        self.__thread.finished.connect(lambda: self.ui.pushButton_scan.setEnabled(True))
-        self.__thread.finished.connect(lambda result:self.log_message(f"Scan complete. Found interfaces: {result}", "INFO"))
-        self.__thread.start()
+        self.worker_thread = WorkerThread(scan_devices)
+        self.worker_thread.finished.connect(self._on_scan_finished)
+        self.worker_thread.start()
+    
+    def _on_scan_finished(self, devices):
+        """Handle scan results."""
+        self.ui.pushButton_scan.setEnabled(True)
+        
+        if not devices:
+            self.log_warning("No DoIP devices found")
+            return
+        
+        self.log_message(f"Found {len(devices)} device(s)", "INFO")
+        
+        # Clear previous results
+        self.scanned_devices.clear()
+        self.ui.comboBox_interface.clear()
+        
+        # Add placeholder
+        self.ui.comboBox_interface.addItem("-- Select Device --")
+        
+        # Process each device
+        for ip, info in devices:
+            # Create display name
+            vin = info.get('vin', 'Unknown')
+            logical_addr = info.get('logical_address', 0)
+            display_name = f"{ip} - VIN:{vin} - Addr:0x{logical_addr:04X}"
+            
+            # Store device info
+            self.scanned_devices[display_name] = {
+                'ip': ip,
+                'port': 13400,  # Default DoIP port
+                'logical_address': logical_addr,
+                'vin': vin,
+                'eid': info.get('eid', ''),
+                'gid': info.get('gid', '')
+            }
+            
+            # Add to combobox
+            self.ui.comboBox_interface.addItem(display_name)
+            
+            # Log device info
+            self.log_message(f"  └─ {ip}: VIN={vin}, LogAddr=0x{logical_addr:04X}", "INFO")
+    
+    def on_device_selected(self, device_name: str):
+        """Handle device selection from combobox."""
+        if device_name == "-- Select Device --" or device_name not in self.scanned_devices:
+            return
+        
+        device = self.scanned_devices[device_name]
+        
+        # Auto-fill connection info
+        self.ui.lineEdit_target_ip.setText(device['ip'])
+        self.ui.lineEdit_target_port.setText(str(device['port']))
+        self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
+        
+        self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")
         
     def on_connect_clicked(self):
         """Handle connect button click."""
@@ -150,11 +216,22 @@ class MainWindow(QMainWindow):
             # Connect
             try:
                 config = self.get_config()
+                
+                # Disable connect button during connection
+                self.ui.pushButton_connect.setEnabled(False)
                 self.log_message(f"Connecting to {config.target_ip}:{config.target_port}...", "INFO")
+                
+                # Save config
                 self.save_config_to_file(config)
-                self.connect_requested.emit(config)
+                
+                # Create and run connection in worker thread
+                self.worker_thread = WorkerThread(self._connect_doip, config)
+                self.worker_thread.finished.connect(self._on_connect_finished)
+                self.worker_thread.start()
+                
             except ValueError as e:
-                QMessageBox.warning(self, "Invalid Configuration", str(e))
+                self.log_error(f"Configuration error: {e}")
+                self.ui.pushButton_connect.setEnabled(True)
 
     def save_config_to_file(self, config: uiData_Config):
         """
@@ -200,16 +277,27 @@ class MainWindow(QMainWindow):
                 
     def on_send_clicked(self):
         """Handle send button click."""
+        if not self.is_connected or not self.doip_session:
+            self.log_error("Not connected to device")
+            return
+            
         try:
-            uds_message = self.get_uds_message()
-            if uds_message:
-                hex_str = ' '.join(f'{b:02X}' for b in uds_message)
-                self.log_message(f"TX: {hex_str}", "SEND")
-                self.send_requested.emit(uds_message)
-            else:
-                QMessageBox.warning(self, "Invalid Input", "Please enter a valid UDS message in hex format.")
+            uds_msg = self.get_uds_message()
+            
+            # Log sending message
+            hex_str = ' '.join(f'{b:02X}' for b in uds_msg.uds_message)
+            self.log_message(f"TX: {hex_str}", "SEND")
+            
+            # Disable send button during transmission
+            self.ui.pushButton_send.setEnabled(False)
+            
+            # Send in worker thread
+            self.worker_thread = WorkerThread(self._send_uds, uds_msg.uds_message)
+            self.worker_thread.finished.connect(self._on_send_finished)
+            self.worker_thread.start()
+            
         except ValueError as e:
-            QMessageBox.warning(self, "Invalid Message", str(e))
+            self.log_error(f"Invalid UDS message: {e}")
             
     def on_clear_clicked(self):
         """Handle clear button click."""
@@ -328,7 +416,7 @@ class MainWindow(QMainWindow):
         Get UDS message from UI and convert to bytes.
         
         Returns:
-            bytes: UDS message as bytes
+            uiData_udsMessage: UDS message data
             
         Raises:
             ValueError: If message format is invalid
@@ -336,19 +424,20 @@ class MainWindow(QMainWindow):
         message_text = self.ui.lineEdit_uds_message.text().strip()
         
         if not message_text:
-            raise ValueError("UDS message is empty")
+            raise ValueError("UDS message cannot be empty")
             
-        # Normalize separators, keep original text for display
-        hex_str = message_text.replace('0x', '').replace(',', ' ').replace('-', ' ')
-        hex_str = ' '.join(hex_str.split())  # Ensure single space separation
+        # Normalize separators
+        hex_str = message_text.replace('0x', '').replace('0X', '')
+        hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
+        hex_str = hex_str.replace(' ', '')  # Remove all spaces
         
-        if len(message_text) % 2 != 0:
+        if len(hex_str) % 2 != 0:
             raise ValueError("UDS message must have even number of hex characters")
             
         try:
-            message_bytes = bytes(int(b, 16) for b in hex_str.split())
+            message_bytes = bytes.fromhex(hex_str)
         except ValueError:
-            raise ValueError("UDS message contains invalid hex characters")
+            raise ValueError("Invalid hex format. Use format: 22 F1 90 or 22F190")
             
         return uiData_udsMessage(
             uds_message      = message_bytes,
@@ -380,8 +469,6 @@ class MainWindow(QMainWindow):
                 "QPushButton { background-color: #f44336; color: white; font-weight: bold; }"
             )
             self.ui.pushButton_send.setEnabled(True)
-            self.statusBar().showMessage("Connected")
-            self.log_message("Connected successfully", "INFO")
         else:
             self.ui.pushButton_connect.setText("Connect")
             self.ui.pushButton_connect.setStyleSheet(
@@ -389,10 +476,20 @@ class MainWindow(QMainWindow):
             )
             self.ui.pushButton_send.setEnabled(False)
             self.statusBar().showMessage("Disconnected")
-            self.log_message("Disconnected", "INFO")
             
     def disconnect_device(self):
         """Disconnect from device."""
+        if self.doip_session and self.doip_session.is_connected():
+            try:
+                self.log_message("Disconnecting...", "INFO")
+                self.doip_session.deactivate_routing()
+                self.doip_session.disconnect()
+                self.log_message("Disconnected successfully", "INFO")
+            except Exception as e:
+                self.log_error(f"Error during disconnect: {e}")
+            finally:
+                self.doip_session = None
+        
         self.set_connected(False)
         
     def log_message(self, message: str, msg_type: str = "INFO"):
@@ -456,6 +553,126 @@ class MainWindow(QMainWindow):
             warning: Warning message
         """
         self.log_message(warning, "WARNING")
+
+    def _connect_doip(self, config: uiData_Config) -> dict:
+        """Connect to DoIP device (runs in worker thread)."""
+        try:
+            # Create session
+            session = DoIPSession(
+                host=config.target_ip,
+                port=config.target_port,
+                source_address=config.source_addr,
+                target_address=config.target_addr,
+            )
+            
+            # Connect TCP
+            session.connect()
+            
+            # Activate routing
+            if not session.activate_routing():
+                raise RoutingActivationError("Routing activation failed", 0x00)
+            
+            return {"success": True, "session": session, "error": None}
+            
+        except ConnectionError as e:
+            return {"success": False, "session": None, "error": f"Connection failed: {e}"}
+        except RoutingActivationError as e:
+            return {"success": False, "session": None, "error": f"Routing activation failed: {e}"}
+        except Exception as e:
+            return {"success": False, "session": None, "error": f"Unexpected error: {e}"}
+    
+    def _on_connect_finished(self, result: dict):
+        """Handle connection result (runs in main thread)."""
+        self.ui.pushButton_connect.setEnabled(True)
+        
+        if result["success"]:
+            self.doip_session = result["session"]
+            config = self.get_config()
+            self.log_message(f"✓ TCP connected to {config.target_ip}:{config.target_port}", "INFO")
+            self.log_message(f"✓ Routing activated (src: 0x{config.source_addr:04X}, tgt: 0x{config.target_addr:04X})", "INFO")
+            self.set_connected(True)
+            self.statusBar().showMessage("Connected")
+        else:
+            self.log_error(result["error"])
+            self.statusBar().showMessage("Connection failed")
+    
+    def _send_uds(self, uds_bytes: bytes) -> dict:
+        """Send UDS message and receive response (runs in worker thread)."""
+        try:
+            if not self.doip_session or not self.doip_session.is_connected():
+                return {"success": False, "error": "Not connected"}
+            
+            # Send diagnostic message
+            self.doip_session.send_diagnostic(uds_bytes)
+            
+            # Receive response
+            response = self.doip_session.recv_diagnostic_response()
+            
+            if response:
+                src, tgt, data = response
+                return {
+                    "success": True,
+                    "response": data,
+                    "src_addr": src,
+                    "tgt_addr": tgt,
+                    "error": None
+                }
+            else:
+                return {"success": False, "error": "Timeout - no response"}
+                
+        except DiagnosticNackError as e:
+            return {
+                "success": False,
+                "error": f"DoIP NACK (code: 0x{e.nack_code:02X}): {e}",
+                "nack_code": e.nack_code
+            }
+        except RoutingActivationError as e:
+            return {
+                "success": False,
+                "error": f"Routing error (code: 0x{e.response_code:02X}): {e}",
+                "fatal": True
+            }
+        except DoIPProtocolError as e:
+            return {
+                "success": False,
+                "error": f"DoIP protocol error: {e}"
+            }
+        except (ConnectionError, OSError) as e:
+            return {
+                "success": False,
+                "error": f"Connection error: {e}",
+                "fatal": True
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "error": f"Unexpected error: {e}"
+            }
+    
+    def _on_send_finished(self, result: dict):
+        """Handle send result (runs in main thread)."""
+        self.ui.pushButton_send.setEnabled(True)
+        
+        if result["success"]:
+            # Log response
+            data = result["response"]
+            hex_str = ' '.join(f'{b:02X}' for b in data)
+            self.log_message(f"RX: {hex_str}", "RECV")
+            self.log_message(f"   From: 0x{result['src_addr']:04X} → To: 0x{result['tgt_addr']:04X}", "INFO")
+            
+            # Parse response type
+            if len(data) > 0:
+                if data[0] == 0x7F and len(data) >= 3:
+                    self.log_warning(f"   Negative Response (NRC: 0x{data[2]:02X})")
+                else:
+                    self.log_message(f"   Positive Response (Service: 0x{data[0]:02X})", "INFO")
+        else:
+            self.log_error(result["error"])
+            
+            # Fatal errors require disconnect
+            if result.get("fatal", False):
+                self.log_warning("Connection lost, disconnecting...")
+                self.disconnect_device()
 
     def get_ui_data(self) -> uiData:
         """

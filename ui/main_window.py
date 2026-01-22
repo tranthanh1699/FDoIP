@@ -4,16 +4,19 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional, List
-from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog, QTableWidgetItem, QDialog, QCheckBox
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread
 from PyQt6.QtGui import QTextCursor, QColor
 
 from .ui_mainwindow import Ui_MainWindow
+from .message_dialog import MessageDialog
 import os
 import json
 
 from utils.logger import get_logger
 from utils.config import DATA_DIR, SECA_TOOL_DIR
+
+LOG_DIR = os.path.join(os.path.dirname(DATA_DIR), ".log")
 
 from fdoip import (
     scan_devices,
@@ -61,6 +64,7 @@ class MainWindow(QMainWindow):
     send_requested    = pyqtSignal(bytes)
     
     CONFIG_FILE = os.path.join(DATA_DIR, "fdoip_config.json")
+    MESSAGE_FILE = os.path.join(DATA_DIR, "fdoip_messages.json")
     
     def __init__(self):
         """Initialize main window."""
@@ -76,6 +80,22 @@ class MainWindow(QMainWindow):
         self.worker_thread: Optional[WorkerThread] = None
         self.scanned_devices: Dict[str, dict] = {}  # Store scan results: {display_name: device_info}
         
+        # Keep session timer
+        self.keep_session_timer = QTimer()
+        self.keep_session_timer.setInterval(2000)  # Send 3E 00 every 2 seconds
+        self.keep_session_timer.timeout.connect(self._send_tester_present)
+        
+        # Message library storage (full data including description)
+        self.messages = []
+        
+        # Periodic message timers {row: QTimer}
+        self.periodic_timers = {}
+        
+        # Log file settings
+        self.log_file_path = None
+        self.log_file_handle = None
+        self._ensure_log_directory()
+        
         # Initialize UI components
         self._init_ui()
         
@@ -85,16 +105,43 @@ class MainWindow(QMainWindow):
         # Load config from file if exists
         self.load_config_from_file()
         
+        # Load message library
+        self.load_messages()
+        
     def _init_ui(self):
         """Initialize UI components."""
-        # Set default values (will be overwritten by config file if exists)
-        self.ui.lineEdit_source_port.setText("13400")
-        self.ui.lineEdit_target_port.setText("13400")
+        # Default values now set in .ui file
+        # Setup message table columns (one-time setup)
+        self._setup_message_table_columns()
+    
+    def _setup_message_table_columns(self):
+        """Setup message table column widths and resize modes (one-time setup)."""
+        from PyQt6.QtWidgets import QHeaderView
+        header = self.ui.tableWidget_messages.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)  # Send button
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)  # Seq checkbox
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # Message (hex) - to ra
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)  # Name
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)  # Periodic checkbox
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)  # Period spinbox
+        header.resizeSection(0, 45)  # Send: 45px
+        header.resizeSection(1, 40)  # Seq: 40px
+        header.resizeSection(3, 150)  # Name: 150px
+        header.resizeSection(4, 50)  # Periodic: 50px
+        header.resizeSection(5, 85)  # Period: 85px (đủ "10000 ms")
+        header.resizeSection(3, 150)  # Name: 150px
         self.ui.lineEdit_source_addr.setText("0x0E80")
         self.ui.lineEdit_target_addr.setText("0x1234")
         
         # Disable send button initially
         self.ui.pushButton_send.setEnabled(False)
+        
+        # Disable diagnostic operation buttons initially (until connected)
+        self._set_diagnostic_buttons_enabled(False)
+        
+        # Initialize log file path with timestamp
+        self._init_log_file_path()
         
         # Add status
         self.statusBar().showMessage("Ready")
@@ -143,6 +190,29 @@ class MainWindow(QMainWindow):
         
         # Device selection
         self.ui.comboBox_interface.currentTextChanged.connect(self.on_device_selected)
+        
+        # Diagnostic operation buttons
+        self.ui.pushButton_default_session.clicked.connect(self.on_default_session)
+        self.ui.pushButton_extended_session.clicked.connect(self.on_extended_session)
+        self.ui.pushButton_programming_session.clicked.connect(self.on_programming_session)
+        self.ui.pushButton_tester_present.clicked.connect(self.on_tester_present)
+        self.ui.checkBox_keep_session.toggled.connect(self.on_keep_session_toggled)
+        self.ui.pushButton_security_unlock.clicked.connect(self.on_security_unlock)
+        
+        # Message library buttons
+        self.ui.pushButton_add_message.clicked.connect(self.on_add_message)
+        self.ui.pushButton_edit_message.clicked.connect(self.on_edit_message)
+        self.ui.pushButton_delete_message.clicked.connect(self.on_delete_message)
+        self.ui.pushButton_send_sequence.clicked.connect(self.on_send_sequence)
+        self.ui.tableWidget_messages.cellClicked.connect(self.on_message_cell_clicked)
+        self.ui.tableWidget_messages.itemChanged.connect(self.on_message_item_changed)
+        
+        # Enable drag-drop reordering
+        self.ui.tableWidget_messages.model().rowsMoved.connect(self.on_messages_reordered)
+        
+        # Log auto-save controls
+        self.ui.checkBox_auto_save_log.toggled.connect(self.on_auto_save_log_toggled)
+        self.ui.pushButton_browse_log.clicked.connect(self.on_browse_log_path)
 
     def on_scan_clicked(self):
         """Handle scan button click."""
@@ -179,12 +249,12 @@ class MainWindow(QMainWindow):
             
             # Store device info
             self.scanned_devices[display_name] = {
-                'ip': ip,
-                'port': 13400,  # Default DoIP port
+                'ip'             : ip,
+                'port'           : 13400,                 # Default DoIP port
                 'logical_address': logical_addr,
-                'vin': vin,
-                'eid': info.get('eid', ''),
-                'gid': info.get('gid', '')
+                'vin'            : vin,
+                'eid'            : info.get('eid', ''),
+                'gid'            : info.get('gid', '')
             }
             
             # Add to combobox
@@ -200,10 +270,15 @@ class MainWindow(QMainWindow):
         
         device = self.scanned_devices[device_name]
         
+        # Temporarily enable fields to update, then disable
+        self._set_network_fields_readonly(False)
+        
         # Auto-fill connection info
         self.ui.lineEdit_target_ip.setText(device['ip'])
         self.ui.lineEdit_target_port.setText(str(device['port']))
         self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
+        
+        self._set_network_fields_readonly(True)
         
         self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")
         
@@ -469,12 +544,18 @@ class MainWindow(QMainWindow):
                 "QPushButton { background-color: #f44336; color: white; font-weight: bold; }"
             )
             self.ui.pushButton_send.setEnabled(True)
+            self._set_diagnostic_buttons_enabled(True)
         else:
             self.ui.pushButton_connect.setText("Connect")
             self.ui.pushButton_connect.setStyleSheet(
                 "QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }"
             )
             self.ui.pushButton_send.setEnabled(False)
+            self._set_diagnostic_buttons_enabled(False)
+            # Stop keep session timer if running
+            if self.keep_session_timer.isActive():
+                self.keep_session_timer.stop()
+                self.ui.checkBox_keep_session.setChecked(False)
             self.statusBar().showMessage("Disconnected")
             
     def disconnect_device(self):
@@ -489,6 +570,12 @@ class MainWindow(QMainWindow):
                 self.log_error(f"Error during disconnect: {e}")
             finally:
                 self.doip_session = None
+        
+        # Close log file if open
+        self._close_log_file()
+        
+        # Stop all periodic timers
+        self._stop_all_periodic_timers()
         
         self.set_connected(False)
         
@@ -525,6 +612,15 @@ class MainWindow(QMainWindow):
         # Scroll to bottom
         scrollbar = self.ui.textEdit_log.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
+        
+        # Write to file if auto-save is enabled
+        if self.ui.checkBox_auto_save_log.isChecked() and self.log_file_handle:
+            try:
+                plain_message = f"[{timestamp}] [{msg_type}] {message}\n"
+                self.log_file_handle.write(plain_message)
+                self.log_file_handle.flush()  # Ensure immediate write
+            except Exception as e:
+                logger.error(f"Failed to write to log file: {e}")
         
     def log_received_message(self, data: bytes):
         """
@@ -694,6 +790,810 @@ class MainWindow(QMainWindow):
             is_connected   = self.is_connected,
             interface_list = [self.ui.comboBox_interface.itemText(i) for i in range(self.ui.comboBox_interface.count())]
         )
+    
+    # ==================== Diagnostic Operation Methods ====================
+    
+    def _set_diagnostic_buttons_enabled(self, enabled: bool):
+        """Enable or disable all diagnostic operation buttons."""
+        self.ui.pushButton_default_session.setEnabled(enabled)
+        self.ui.pushButton_extended_session.setEnabled(enabled)
+        self.ui.pushButton_programming_session.setEnabled(enabled)
+        self.ui.pushButton_tester_present.setEnabled(enabled)
+        self.ui.checkBox_keep_session.setEnabled(enabled)
+        self.ui.pushButton_security_unlock.setEnabled(enabled)
+    
+    def _set_network_fields_readonly(self, readonly: bool):
+        """Set network configuration fields to read-only or editable."""
+        self.ui.lineEdit_source_ip.setReadOnly(readonly)
+        self.ui.lineEdit_source_port.setReadOnly(readonly)
+        self.ui.lineEdit_target_ip.setReadOnly(readonly)
+        self.ui.lineEdit_target_port.setReadOnly(readonly)
+        self.ui.lineEdit_source_addr.setReadOnly(readonly)
+        self.ui.lineEdit_target_addr.setReadOnly(readonly)
+        self.ui.lineEdit_mac.setReadOnly(readonly)
+    
+    def _send_uds_command(self, command: bytes, description: str):
+        """
+        Send a UDS command.
+        
+        Args:
+            command: UDS command bytes
+            description: Description for logging
+        """
+        if not self.is_connected or not self.doip_session:
+            self.log_error(f"Cannot send {description}: Not connected")
+            return
+        
+        hex_str = ' '.join(f'{b:02X}' for b in command)
+        self.log_message(f"Sending {description}: {hex_str}", "SEND")
+        
+        # Send in worker thread
+        worker = WorkerThread(self._send_uds, command)
+        worker.finished.connect(lambda result: self._on_diagnostic_send_finished(result, description))
+        worker.start()
+    
+    def _on_diagnostic_send_finished(self, result: dict, description: str):
+        """Handle diagnostic command send result."""
+        if result["success"]:
+            response = result["response"]
+            hex_str = ' '.join(f'{b:02X}' for b in response)
+            self.log_message(f"{description} response: {hex_str}", "RECV")
+        else:
+            self.log_error(f"{description} failed: {result['error']}")
+    
+    def on_default_session(self):
+        """Send Default Session (10 01) command."""
+        self._send_uds_command(bytes([0x10, 0x01]), "Default Session (10 01)")
+    
+    def on_extended_session(self):
+        """Send Extended Diagnostic Session (10 03) command."""
+        self._send_uds_command(bytes([0x10, 0x03]), "Extended Session (10 03)")
+    
+    def on_programming_session(self):
+        """Send Programming Session (10 02) command."""
+        self._send_uds_command(bytes([0x10, 0x02]), "Programming Session (10 02)")
+    
+    def on_tester_present(self):
+        """Send Tester Present (3E 00) command."""
+        self._send_uds_command(bytes([0x3E, 0x00]), "Tester Present (3E 00)")
+    
+    def _send_tester_present(self):
+        """Internal method to send tester present (called by timer)."""
+        if self.is_connected and self.doip_session:
+            try:
+                # Send tester present silently (no log for auto sends)
+                worker = WorkerThread(self._send_uds, bytes([0x3E, 0x00]))
+                # Don't connect to finished signal to avoid spam in log
+                worker.start()
+            except Exception as e:
+                logger.debug(f"Auto tester present failed: {e}")
+    
+    def on_keep_session_toggled(self, checked: bool):
+        """Handle keep session toggle."""
+        if checked:
+            if not self.is_connected:
+                self.log_warning("Cannot start keep session: Not connected")
+                self.ui.checkBox_keep_session.setChecked(False)
+                return
+            
+            self.keep_session_timer.start()
+            self.log_message("Keep session started (3E 00 every 2s)", "INFO")
+        else:
+            self.keep_session_timer.stop()
+            self.log_message("Keep session stopped", "INFO")
+    
+    def on_security_unlock(self):
+        """Handle security unlock button click."""
+        if not self.is_connected or not self.doip_session:
+            self.log_error("Cannot unlock security: Not connected")
+            return
+        
+        # Get selected security level
+        level_text = self.ui.comboBox_security_level.currentText()  # "Level 01", "Level 03", etc.
+        level = int(level_text.split()[-1])  # Extract the number
+        
+        self.log_message(f"Starting security access sequence for Level {level:02X}...", "INFO")
+        
+        # Security access is a 2-step process:
+        # 1. Request seed (27 XX where XX is odd: 01, 03, 05, 07, 09)
+        # 2. Send key (27 XX+1 + key bytes)
+        
+        seed_request = bytes([0x27, level])
+        hex_str = ' '.join(f'{b:02X}' for b in seed_request)
+        self.log_message(f"Sending seed request: {hex_str}", "SEND")
+        
+        # Send seed request
+        worker = WorkerThread(self._send_uds, seed_request)
+        worker.finished.connect(lambda result: self._on_seed_received(result, level))
+        worker.start()
+    
+    def _on_seed_received(self, result: dict, level: int):
+        """Handle seed response and send key."""
+        if not result["success"]:
+            self.log_error(f"Seed request failed: {result['error']}")
+            return
+        
+        response = result["response"]
+        hex_str = ' '.join(f'{b:02X}' for b in response)
+        self.log_message(f"Seed response: {hex_str}", "RECV")
+        
+        # Check if positive response (67 XX ...)
+        if len(response) < 2 or response[0] != 0x67:
+            self.log_error(f"Unexpected seed response: {hex_str}")
+            return
+        
+        # Extract seed (skip service ID and sub-function)
+        if len(response) < 3:
+            self.log_warning("Seed response too short, assuming already unlocked")
+            return
+        
+        seed = response[2:]
+        seed_hex = ' '.join(f'{b:02X}' for b in seed)
+        self.log_message(f"Received seed: {seed_hex}", "INFO")
+        
+        # TODO: Calculate key from seed
+        # For now, send dummy key (replace with actual security algorithm)
+        self.log_warning("Security key calculation not implemented yet")
+        self.log_message("To implement: Use external tool or algorithm to calculate key from seed", "INFO")
+        
+        # Example: Send key (this will likely fail without proper calculation)
+        # key_data = bytes([0x00, 0x00, 0x00, 0x00])  # Dummy key
+        # send_key = bytes([0x27, level + 1]) + key_data
+        # self._send_uds_command(send_key, f"Security Send Key (27 {level+1:02X})")
+    
+    # ==================== Message Library Methods ====================
+    
+    def load_messages(self):
+        """Load message templates from file."""
+        if not os.path.exists(self.MESSAGE_FILE):
+            # Create default messages
+            self._create_default_messages()
+            return
+        
+        try:
+            with open(self.MESSAGE_FILE, "r", encoding="utf-8") as f:
+                self.messages = json.load(f)
+            
+            self._populate_message_table(self.messages)
+            logger.info(f"Loaded {len(self.messages)} message templates")
+            
+        except Exception as e:
+            logger.error(f"Failed to load messages: {e}")
+            self._create_default_messages()
+    
+    def save_messages(self):
+        """Save message templates to file."""
+        try:
+            with open(self.MESSAGE_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.messages, f, indent=2)
+            
+            logger.debug(f"Saved {len(self.messages)} message templates")
+            
+        except Exception as e:
+            logger.error(f"Failed to save messages: {e}")
+    
+    def _create_default_messages(self):
+        """Create default message templates."""
+        self.messages = [
+            {
+                "name": "Read VIN",
+                "message": "22 F1 90",
+                "description": "Read Vehicle Identification Number (DID F190)"
+            },
+            {
+                "name": "Read ECU Serial Number",
+                "message": "22 F1 8C",
+                "description": "Read ECU Serial Number (DID F18C)"
+            },
+            {
+                "name": "Read ECU Software Version",
+                "message": "22 F1 95",
+                "description": "Read ECU Software Version Number (DID F195)"
+            },
+            {
+                "name": "Tester Present",
+                "message": "3E 00",
+                "description": "Keep session alive"
+            },
+            {
+                "name": "Read DTCs",
+                "message": "19 02 AF",
+                "description": "Read DTC by status mask (0xAF)"
+            },
+        ]
+        
+        self._populate_message_table(self.messages)
+        self.save_messages()
+    
+    def _populate_message_table(self, messages):
+        """Populate message table with 6 columns: send button, seq checkbox, message, name, periodic, period."""
+        from PyQt6.QtWidgets import QSpinBox, QPushButton
+        
+        self.ui.tableWidget_messages.setRowCount(0)
+        
+        for message in messages:
+            row = self.ui.tableWidget_messages.rowCount()
+            self.ui.tableWidget_messages.insertRow(row)
+            
+            # Column 0: Send button
+            btn_send = QPushButton("►")
+            btn_send.setMaximumWidth(40)
+            btn_send.setMaximumHeight(25)
+            btn_send.setStyleSheet("QPushButton { background-color: #2196F3; color: white; font-weight: bold; font-size: 10px; padding: 2px; }")
+            btn_send.clicked.connect(lambda checked, r=row: self._send_message_from_row(r))
+            self.ui.tableWidget_messages.setCellWidget(row, 0, btn_send)
+            
+            # Column 1: Sequence selection checkbox
+            from PyQt6.QtWidgets import QWidget, QHBoxLayout
+            chk_widget = QWidget()
+            chk_layout = QHBoxLayout(chk_widget)
+            chk_sequence = QCheckBox()
+            chk_sequence.setChecked(False)
+            chk_layout.addWidget(chk_sequence)
+            chk_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chk_layout.setContentsMargins(0, 0, 0, 0)
+            self.ui.tableWidget_messages.setCellWidget(row, 1, chk_widget)
+            
+            # Column 2: Message (hex) - editable
+            item_msg = QTableWidgetItem(message.get("message", ""))
+            item_msg.setFlags(item_msg.flags() | Qt.ItemFlag.ItemIsEditable)
+            self.ui.tableWidget_messages.setItem(row, 2, item_msg)
+            
+            # Column 3: Name (optional) - editable
+            item_name = QTableWidgetItem(message.get("name", ""))
+            item_name.setFlags(item_name.flags() | Qt.ItemFlag.ItemIsEditable)
+            self.ui.tableWidget_messages.setItem(row, 3, item_name)
+            
+            # Column 4: Periodic checkbox
+            chk_periodic_widget = QWidget()
+            chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
+            chk_periodic = QCheckBox()
+            periodic = message.get("periodic", False)
+            chk_periodic.setChecked(periodic)
+            chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
+            chk_periodic_layout.addWidget(chk_periodic)
+            chk_periodic_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chk_periodic_layout.setContentsMargins(0, 0, 0, 0)
+            self.ui.tableWidget_messages.setCellWidget(row, 4, chk_periodic_widget)
+            
+            # Column 5: Period spinbox
+            spin_period = QSpinBox()
+            spin_period.setRange(50, 10000)
+            spin_period.setValue(message.get("period_ms", 200))
+            spin_period.setSuffix(" ms")
+            spin_period.setEnabled(periodic)
+            self.ui.tableWidget_messages.setCellWidget(row, 5, spin_period)
+            
+            # Start periodic timer if needed
+            if periodic:
+                self._start_periodic_timer(row)
+        
+        # Resize columns to fill width
+        self._resize_message_table_columns()
+    
+    def _resize_message_table_columns(self):
+        """Resize message table columns - needed after editing to maintain layout."""
+        # Column widths already configured in _setup_message_table_columns
+        # This just ensures stretch columns update properly
+        self.ui.tableWidget_messages.horizontalHeader().setStretchLastSection(False)
+    
+    def _get_messages_from_table(self):
+        """Get all messages from table."""
+        messages = []
+        
+        for row in range(self.ui.tableWidget_messages.rowCount()):
+            name_item = self.ui.tableWidget_messages.item(row, 0)
+            message_item = self.ui.tableWidget_messages.item(row, 1)
+            description_item = self.ui.tableWidget_messages.item(row, 2)
+            
+            messages.append({
+                "name": name_item.text() if name_item else "",
+                "message": message_item.text() if message_item else "",
+                "description": description_item.text() if description_item else "",
+            })
+        
+        return messages
+    
+    def on_add_message(self):
+        """Handle add message button click."""
+        dialog = MessageDialog(self)
+        
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            data = dialog.get_data()
+            
+            # Add to messages list
+            self.messages.append(data)
+            
+            # Add to table (only name and message)
+            row = self.ui.tableWidget_messages.rowCount()
+            self.ui.tableWidget_messages.insertRow(row)
+            
+            self.ui.tableWidget_messages.setItem(row, 0, QTableWidgetItem(data["name"]))
+            self.ui.tableWidget_messages.setItem(row, 1, QTableWidgetItem(data["message"]))
+            
+            self.ui.tableWidget_messages.resizeColumnsToContents()
+            
+            # Save to file
+            self.save_messages()
+            
+            self.log_message(f"Added message: {data['name']}", "INFO")
+    
+    def on_edit_message(self):
+        """Handle edit message button click."""
+        current_row = self.ui.tableWidget_messages.currentRow()
+        
+        if current_row < 0:
+            self.log_warning("No message selected")
+            return
+        
+        # Get current data from stored messages
+        if current_row >= len(self.messages):
+            self.log_error("Invalid message index")
+            return
+        
+        current_data = self.messages[current_row]
+        
+        # Show dialog
+        dialog = MessageDialog(self, current_data)
+        
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            data = dialog.get_data()
+            
+            # Update stored messages
+            self.messages[current_row] = data
+            
+            # Update table columns 2 and 3 (message and name)
+            self.ui.tableWidget_messages.setItem(current_row, 2, QTableWidgetItem(data["message"]))
+            self.ui.tableWidget_messages.setItem(current_row, 3, QTableWidgetItem(data.get("name", "")))
+            
+            # Update periodic checkbox (column 4)
+            chk_periodic_widget = self.ui.tableWidget_messages.cellWidget(current_row, 4)
+            if chk_periodic_widget:
+                chk_periodic = chk_periodic_widget.findChild(QCheckBox)
+                if chk_periodic:
+                    chk_periodic.setChecked(data.get("periodic", False))
+            
+            # Update period spinbox (column 5)
+            from PyQt6.QtWidgets import QSpinBox
+            spin_period = self.ui.tableWidget_messages.cellWidget(current_row, 5)
+            if spin_period:
+                spin_period.setValue(data.get("period_ms", 200))
+                spin_period.setEnabled(data.get("periodic", False))
+            
+            # Save to file (including description)
+            self.save_messages()
+            
+            self.log_message(f"Updated message: {data['name']}", "INFO")
+    
+    def on_delete_message(self):
+        """Handle delete message button click - delete all checked messages or current selection."""
+        # First, check if any messages are checked
+        checked_rows = []
+        for row in range(self.ui.tableWidget_messages.rowCount()):
+            chk_widget = self.ui.tableWidget_messages.cellWidget(row, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence and chk_sequence.isChecked():
+                    checked_rows.append(row)
+        
+        # If no checked messages, delete current selection
+        if not checked_rows:
+            current_row = self.ui.tableWidget_messages.currentRow()
+            if current_row < 0:
+                self.log_warning("No message selected")
+                return
+            checked_rows = [current_row]
+        
+        # Get message names for confirmation
+        message_names = []
+        for row in checked_rows:
+            if row < len(self.messages):
+                message_names.append(self.messages[row].get("name", "Unnamed"))
+        
+        # Confirm deletion
+        if len(checked_rows) == 1:
+            confirm_msg = f"Delete message '{message_names[0]}'?"
+        else:
+            confirm_msg = f"Delete {len(checked_rows)} selected messages?\n\n" + "\n".join(f"- {name}" for name in message_names[:5])
+            if len(message_names) > 5:
+                confirm_msg += f"\n... and {len(message_names) - 5} more"
+        
+        reply = QMessageBox.question(
+            self,
+            "Confirm Delete",
+            confirm_msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            # Sort rows in descending order to delete from bottom up
+            checked_rows.sort(reverse=True)
+            
+            for row in checked_rows:
+                # Stop periodic timer if running
+                self._stop_periodic_timer(row)
+                
+                # Remove from stored messages
+                if row < len(self.messages):
+                    self.messages.pop(row)
+                
+                # Remove from table
+                self.ui.tableWidget_messages.removeRow(row)
+            
+            # Rebuild timers dict with new row indices
+            old_timers = self.periodic_timers.copy()
+            self.periodic_timers.clear()
+            
+            # Recalculate row indices after deletion
+            for old_row, timer in old_timers.items():
+                # Count how many deleted rows were before this row
+                offset = sum(1 for deleted_row in sorted(checked_rows) if deleted_row < old_row)
+                new_row = old_row - offset
+                if new_row >= 0 and old_row not in checked_rows:
+                    self.periodic_timers[new_row] = timer
+            
+            self.save_messages()
+            
+            if len(checked_rows) == 1:
+                self.log_message(f"Deleted message: {message_names[0]}", "INFO")
+            else:
+                self.log_message(f"Deleted {len(checked_rows)} messages", "INFO")
+    
+    def on_send_selected_message(self):
+        """Handle send selected message button click."""
+        current_row = self.ui.tableWidget_messages.currentRow()
+        
+        if current_row < 0:
+            self.log_warning("No message selected")
+            return
+        
+        self._send_message_from_row(current_row)
+    
+    def on_message_double_clicked(self, row, column):
+        """Handle message table double click."""
+        self._send_message_from_row(row)
+    
+    def _send_message_from_row(self, row):
+        """Send message from table row."""
+        if not self.is_connected or not self.doip_session:
+            self.log_error("Not connected to device")
+            return
+        
+        # Column 2 is the message hex, column 3 is the name
+        message_item = self.ui.tableWidget_messages.item(row, 2)
+        name_item = self.ui.tableWidget_messages.item(row, 3)
+        
+        if not message_item:
+            return
+        
+        message_hex = message_item.text()
+        message_name = name_item.text() if name_item else "Message"
+        
+        try:
+            # Convert hex string to bytes
+            hex_str = message_hex.replace('0x', '').replace('0X', '')
+            hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
+            hex_str = hex_str.replace(' ', '')
+            
+            message_bytes = bytes.fromhex(hex_str)
+            
+            # Send message
+            self._send_uds_command(message_bytes, message_name)
+            
+        except ValueError as e:
+            self.log_error(f"Invalid hex format in message '{message_name}': {e}")
+    
+    # ==================== Log Auto-Save Methods ====================
+    
+    def _ensure_log_directory(self):
+        """Ensure log directory exists."""
+        if not os.path.exists(LOG_DIR):
+            try:
+                os.makedirs(LOG_DIR)
+                logger.info(f"Created log directory: {LOG_DIR}")
+            except Exception as e:
+                logger.error(f"Failed to create log directory: {e}")
+    
+    def _init_log_file_path(self):
+        """Initialize log file path with timestamp."""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"session_{timestamp}.log"
+        self.log_file_path = os.path.join(LOG_DIR, filename)
+        self.ui.lineEdit_log_path.setText(self.log_file_path)
+    
+    def _open_log_file(self):
+        """Open log file for writing."""
+        try:
+            if self.log_file_handle:
+                self._close_log_file()
+            
+            # Ensure directory exists
+            log_dir = os.path.dirname(self.log_file_path)
+            if not os.path.exists(log_dir):
+                os.makedirs(log_dir)
+            
+            self.log_file_handle = open(self.log_file_path, 'a', encoding='utf-8')
+            logger.info(f"Opened log file: {self.log_file_path}")
+            
+            # Write header
+            header = f"=== DoIP Diagnostic Session Log ===\n"
+            header += f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            header += f"{'='*50}\n\n"
+            self.log_file_handle.write(header)
+            self.log_file_handle.flush()
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to open log file: {e}")
+            QMessageBox.warning(
+                self,
+                "Log File Error",
+                f"Failed to open log file:\n{self.log_file_path}\n\nError: {e}"
+            )
+            return False
+    
+    def _close_log_file(self):
+        """Close log file if open."""
+        if self.log_file_handle:
+            try:
+                # Write footer
+                footer = f"\n{'='*50}\n"
+                footer += f"Ended: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                footer += f"=== End of Log ===\n"
+                self.log_file_handle.write(footer)
+                
+                self.log_file_handle.close()
+                self.log_file_handle = None
+                logger.info("Closed log file")
+            except Exception as e:
+                logger.error(f"Failed to close log file: {e}")
+    
+    def on_auto_save_log_toggled(self, checked: bool):
+        """Handle auto-save log checkbox toggle."""
+        if checked:
+            # Open log file
+            if self._open_log_file():
+                self.log_message(f"Auto-save log enabled: {self.log_file_path}", "INFO")
+            else:
+                # Failed to open, uncheck the checkbox
+                self.ui.checkBox_auto_save_log.setChecked(False)
+        else:
+            # Close log file
+            self._close_log_file()
+            self.log_message("Auto-save log disabled", "INFO")
+    
+    def on_browse_log_path(self):
+        """Handle browse log path button click."""
+        # Get initial directory
+        initial_dir = os.path.dirname(self.log_file_path) if self.log_file_path else LOG_DIR
+        
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            "Select Log File",
+            os.path.join(initial_dir, f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"),
+            "Log Files (*.log);;All Files (*)"
+        )
+        
+        if filename:
+            # Close current file if open
+            was_enabled = self.ui.checkBox_auto_save_log.isChecked()
+            if was_enabled:
+                self._close_log_file()
+            
+            # Update path
+            self.log_file_path = filename
+            self.ui.lineEdit_log_path.setText(filename)
+            
+            # Reopen if was enabled
+            if was_enabled:
+                self._open_log_file()
+            
+            self.log_message(f"Log file path updated: {filename}", "INFO")
+    
+    # ===== Periodic Sending Methods =====
+    
+    def _on_periodic_toggled(self, row: int, checked: bool):
+        """Handle periodic checkbox toggle."""
+        # Enable/disable period spinbox
+        spin_period = self.ui.tableWidget_messages.cellWidget(row, 5)
+        if spin_period:
+            spin_period.setEnabled(checked)
+        
+        # Start/stop periodic timer
+        if checked:
+            self._start_periodic_timer(row)
+        else:
+            self._stop_periodic_timer(row)
+        
+        # Update stored message data
+        if row < len(self.messages):
+            self.messages[row]["periodic"] = checked
+            if spin_period:
+                self.messages[row]["period_ms"] = spin_period.value()
+            self.save_messages()
+    
+    def _start_periodic_timer(self, row: int):
+        """Start periodic timer for message at row."""
+        if not self.is_connected:
+            return
+        
+        # Stop existing timer if any
+        self._stop_periodic_timer(row)
+        
+        # Get period from spinbox
+        spin_period = self.ui.tableWidget_messages.cellWidget(row, 4)
+        if not spin_period:
+            return
+        
+        period_ms = spin_period.value()
+        
+        # Create and start timer
+        timer = QTimer(self)
+        timer.timeout.connect(lambda: self._send_periodic_message(row))
+        timer.start(period_ms)
+        
+        self.periodic_timers[row] = timer
+        logger.debug(f"Started periodic timer for row {row} with period {period_ms}ms")
+    
+    def _stop_periodic_timer(self, row: int):
+        """Stop periodic timer for message at row."""
+        if row in self.periodic_timers:
+            self.periodic_timers[row].stop()
+            self.periodic_timers[row].deleteLater()
+            del self.periodic_timers[row]
+            logger.debug(f"Stopped periodic timer for row {row}")
+    
+    def _stop_all_periodic_timers(self):
+        """Stop all periodic timers."""
+        for timer in self.periodic_timers.values():
+            timer.stop()
+            timer.deleteLater()
+        self.periodic_timers.clear()
+        logger.debug("Stopped all periodic timers")
+    
+    def _send_periodic_message(self, row: int):
+        """Send periodic message from row."""
+        if not self.is_connected or row >= len(self.messages):
+            return
+        
+        message_hex = self.messages[row]["message"]
+        name = self.messages[row]["name"]
+        
+        try:
+            payload_data = bytes.fromhex(message_hex.replace(" ", ""))
+            self.log_info(f"[PERIODIC] {name}: {message_hex}")
+            self.send_diagnostic_message(payload_data)
+        except Exception as e:
+            logger.error(f"Failed to send periodic message '{name}': {e}")
+    
+    def on_message_cell_clicked(self, row: int, col: int):
+        """Handle message table cell click."""
+        # Update period in message data when spinbox changes
+        if col == 5:  # Period column
+            spin_period = self.ui.tableWidget_messages.cellWidget(row, 5)
+            if spin_period and row < len(self.messages):
+                self.messages[row]["period_ms"] = spin_period.value()
+                
+                # Restart timer if periodic is active
+                chk_periodic_widget = self.ui.tableWidget_messages.cellWidget(row, 4)
+                if chk_periodic_widget:
+                    chk_periodic = chk_periodic_widget.findChild(QCheckBox)
+                    if chk_periodic and chk_periodic.isChecked():
+                        self._start_periodic_timer(row)
+                
+                self.save_messages()
+    
+    def on_message_item_changed(self, item: QTableWidgetItem):
+        """Handle quick edit of message or name (auto-save on focus loss)."""
+        if not item:
+            return
+        
+        row = item.row()
+        col = item.column()
+        
+        # Only allow editing columns 2 (Message) and 3 (Name)
+        if col not in [2, 3] or row >= len(self.messages):
+            return
+        
+        new_value = item.text().strip()
+        
+        # Update message data
+        if col == 2:  # Message column
+            # Validate hex format
+            try:
+                hex_str = new_value.replace('0x', '').replace('0X', '')
+                hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
+                hex_str = hex_str.replace(' ', '')
+                if hex_str and len(hex_str) % 2 == 0:
+                    bytes.fromhex(hex_str)
+                    self.messages[row]["message"] = new_value
+                    self.save_messages()
+                    self.log_message(f"Updated message: {new_value}", "INFO")
+                else:
+                    # Invalid format, revert
+                    item.setText(self.messages[row]["message"])
+                    self.log_warning("Invalid hex format")
+            except ValueError:
+                # Invalid hex, revert
+                item.setText(self.messages[row]["message"])
+                self.log_warning("Invalid hex format")
+        
+        elif col == 3:  # Name column
+            self.messages[row]["name"] = new_value
+            self.save_messages()
+            self.log_message(f"Updated name: {new_value}", "INFO")
+    
+    # ===== Sequence Sending Methods =====
+    
+    def on_send_sequence(self):
+        """Send selected messages in sequence."""
+        if not self.is_connected:
+            QMessageBox.warning(self, "Not Connected", "Please connect to target before sending sequence.")
+            return
+        
+        # Collect checked messages
+        sequence = []
+        for row in range(self.ui.tableWidget_messages.rowCount()):
+            chk_widget = self.ui.tableWidget_messages.cellWidget(row, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence and chk_sequence.isChecked() and row < len(self.messages):
+                    sequence.append({
+                        "row": row,
+                        "name": self.messages[row]["name"],
+                        "message": self.messages[row]["message"]
+                    })
+        
+        if not sequence:
+            QMessageBox.information(self, "No Selection", "Please select messages to send in sequence.")
+            return
+        
+        self.log_info(f"[SEQUENCE] Sending {len(sequence)} messages...")
+        
+        # Send messages with 100ms delay between each
+        for i, msg_data in enumerate(sequence):
+            try:
+                message_hex = msg_data["message"]
+                name = msg_data["name"]
+                payload_data = bytes.fromhex(message_hex.replace(" ", ""))
+                
+                self.log_info(f"[SEQUENCE {i+1}/{len(sequence)}] {name}: {message_hex}")
+                self.send_diagnostic_message(payload_data)
+                
+                # Add delay between messages (except last one)
+                if i < len(sequence) - 1:
+                    QThread.msleep(100)
+                    
+            except Exception as e:
+                logger.error(f"Failed to send sequence message '{msg_data['name']}': {e}")
+                self.log_error(f"Sequence failed at message {i+1}: {e}")
+                break
+        
+        self.log_info("[SEQUENCE] Complete")
+    
+    def on_messages_reordered(self, parent, start, end, destination, row):
+        """Handle message table row reorder via drag-drop."""
+        # Rebuild messages list from table order
+        new_messages = []
+        for r in range(self.ui.tableWidget_messages.rowCount()):
+            if r < len(self.messages):
+                # Get message data from current row
+                msg_item = self.ui.tableWidget_messages.item(r, 2)
+                name_item = self.ui.tableWidget_messages.item(r, 3)
+                if msg_item:
+                    # Find corresponding message in old list
+                    msg_text = msg_item.text()
+                    for msg in self.messages:
+                        if msg["message"] == msg_text:
+                            new_messages.append(msg)
+                            break
+        
+        if new_messages:
+            self.messages = new_messages
+            self.save_messages()
+            self.log_info("Message order updated")
 
 class WorkerThread(QThread):
     finished = pyqtSignal(object)
@@ -724,6 +1624,10 @@ def run():
             window.save_config_to_file(config)
         except Exception:
             pass
+        
+        # Close log file if open
+        window._close_log_file()
+        
         event.accept()
     window.closeEvent = on_close_event
 

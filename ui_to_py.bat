@@ -6,5 +6,6 @@ cd ui
 
 pyuic6 -x ui_mainwindow.ui -o ui_mainwindow.py
 
+cd ..
+
 echo UI converted successfully!
-pause

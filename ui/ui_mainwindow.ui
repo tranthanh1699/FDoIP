@@ -296,9 +296,6 @@
            </item>
            <item row="1" column="1">
             <widget class="QLineEdit" name="lineEdit_source_ip">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="placeholderText">
               <string>192.168.1.100</string>
              </property>
@@ -313,9 +310,6 @@
            </item>
            <item row="1" column="3">
             <widget class="QLineEdit" name="lineEdit_source_port">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="text">
               <string>13400</string>
              </property>
@@ -333,9 +327,6 @@
            </item>
            <item row="2" column="1">
             <widget class="QLineEdit" name="lineEdit_target_ip">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="placeholderText">
               <string>192.168.1.10</string>
              </property>
@@ -350,9 +341,6 @@
            </item>
            <item row="2" column="3">
             <widget class="QLineEdit" name="lineEdit_target_port">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="text">
               <string>13400</string>
              </property>
@@ -370,9 +358,6 @@
            </item>
            <item row="3" column="1">
             <widget class="QLineEdit" name="lineEdit_source_addr">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="text">
               <string>0x0E80</string>
              </property>
@@ -390,9 +375,6 @@
            </item>
            <item row="3" column="3">
             <widget class="QLineEdit" name="lineEdit_target_addr">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="text">
               <string>0x1234</string>
              </property>
@@ -410,9 +392,6 @@
            </item>
            <item row="4" column="1">
             <widget class="QLineEdit" name="lineEdit_mac">
-             <property name="readOnly">
-              <bool>true</bool>
-             </property>
              <property name="placeholderText">
               <string>00:11:22:33:44:55</string>
              </property>

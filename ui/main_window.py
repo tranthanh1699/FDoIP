@@ -269,17 +269,40 @@ class MainWindow(QMainWindow):
             return
         
         device = self.scanned_devices[device_name]
+        device_key = f"{device['ip']}_{device['logical_address']:04X}"
         
-        # Temporarily enable fields to update, then disable
-        self._set_network_fields_readonly(False)
+        # Try to load saved config for this device
+        saved_config = self._load_device_config(device_key)
         
-        # Auto-fill connection info
-        self.ui.lineEdit_target_ip.setText(device['ip'])
-        self.ui.lineEdit_target_port.setText(str(device['port']))
-        self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
+        if saved_config:
+            # Load saved configuration for this device
+            self.ui.lineEdit_source_ip.setText(saved_config.get('source_ip', ''))
+            self.ui.lineEdit_source_port.setText(str(saved_config.get('source_port', 13400)))
+            self.ui.lineEdit_target_ip.setText(saved_config.get('target_ip', device['ip']))
+            self.ui.lineEdit_target_port.setText(str(saved_config.get('target_port', device['port'])))
+            
+            # Handle source_addr and target_addr (can be int or string)
+            source_addr = saved_config.get('source_addr', 0x0E80)
+            if isinstance(source_addr, int):
+                self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
+            else:
+                self.ui.lineEdit_source_addr.setText(str(source_addr))
+            
+            target_addr = saved_config.get('target_addr', device['logical_address'])
+            if isinstance(target_addr, int):
+                self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
+            else:
+                self.ui.lineEdit_target_addr.setText(str(target_addr))
+            
+            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', ''))
+            self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
+        else:
+            # Auto-fill with default connection info from scan
+            self.ui.lineEdit_target_ip.setText(device['ip'])
+            self.ui.lineEdit_target_port.setText(str(device['port']))
+            self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
         
-        self._set_network_fields_readonly(True)
-        
+        # Fields remain editable (only lock when connected)
         self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")
         
     def on_connect_clicked(self):
@@ -296,8 +319,15 @@ class MainWindow(QMainWindow):
                 self.ui.pushButton_connect.setEnabled(False)
                 self.log_message(f"Connecting to {config.target_ip}:{config.target_port}...", "INFO")
                 
-                # Save config
+                # Save config (general)
                 self.save_config_to_file(config)
+                
+                # Save device-specific config
+                device_name = self.ui.comboBox_interface.currentText()
+                if device_name != "-- Select Device --" and device_name in self.scanned_devices:
+                    device = self.scanned_devices[device_name]
+                    device_key = f"{device['ip']}_{device['logical_address']:04X}"
+                    self._save_device_config(device_key, config)
                 
                 # Create and run connection in worker thread
                 self.worker_thread = WorkerThread(self._connect_doip, config)
@@ -349,6 +379,63 @@ class MainWindow(QMainWindow):
                     self.ui.comboBox_interface.setCurrentIndex(idx)
         except Exception as e:
             self.log_message(f"Failed to load config: {e}", "ERROR")
+    
+    def _save_device_config(self, device_key: str, config: uiData_Config):
+        """
+        Save device-specific configuration.
+        
+        Args:
+            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
+            config: Configuration to save
+        """
+        try:
+            # Load existing device configs
+            device_configs = {}
+            devices_config_file = os.path.join(DATA_DIR, "fdoip_devices.json")
+            
+            if os.path.exists(devices_config_file):
+                with open(devices_config_file, "r", encoding="utf-8") as f:
+                    device_configs = json.load(f)
+            
+            # Save config for this device
+            if hasattr(config, "__dict__"):
+                config_dict = config.__dict__
+            else:
+                config_dict = dict(config)
+            
+            device_configs[device_key] = config_dict
+            
+            # Write back to file
+            with open(devices_config_file, "w", encoding="utf-8") as f:
+                json.dump(device_configs, f, indent=2)
+            
+            logger.debug(f"Device config saved for {device_key}")
+        except Exception as e:
+            logger.error(f"Failed to save device config: {e}")
+    
+    def _load_device_config(self, device_key: str) -> Optional[dict]:
+        """
+        Load device-specific configuration.
+        
+        Args:
+            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
+            
+        Returns:
+            Device configuration dict or None if not found
+        """
+        try:
+            devices_config_file = os.path.join(DATA_DIR, "fdoip_devices.json")
+            
+            if not os.path.exists(devices_config_file):
+                return None
+            
+            with open(devices_config_file, "r", encoding="utf-8") as f:
+                device_configs = json.load(f)
+            
+            return device_configs.get(device_key, None)
+        except Exception as e:
+            logger.error(f"Failed to load device config: {e}")
+            return None
                 
     def on_send_clicked(self):
         """Handle send button click."""
@@ -545,6 +632,9 @@ class MainWindow(QMainWindow):
             )
             self.ui.pushButton_send.setEnabled(True)
             self._set_diagnostic_buttons_enabled(True)
+            # Lock network fields when connected
+            self._set_network_fields_readonly(True)
+            self.ui.comboBox_interface.setEnabled(False)
         else:
             self.ui.pushButton_connect.setText("Connect")
             self.ui.pushButton_connect.setStyleSheet(
@@ -552,6 +642,9 @@ class MainWindow(QMainWindow):
             )
             self.ui.pushButton_send.setEnabled(False)
             self._set_diagnostic_buttons_enabled(False)
+            # Unlock network fields when disconnected
+            self._set_network_fields_readonly(False)
+            self.ui.comboBox_interface.setEnabled(True)
             # Stop keep session timer if running
             if self.keep_session_timer.isActive():
                 self.keep_session_timer.stop()
@@ -1278,8 +1371,17 @@ class MainWindow(QMainWindow):
             
             message_bytes = bytes.fromhex(hex_str)
             
-            # Send message
-            self._send_uds_command(message_bytes, message_name)
+            # Log sending message with name
+            hex_display = ' '.join(f'{b:02X}' for b in message_bytes)
+            self.log_message(f"TX [{message_name}]: {hex_display}", "SEND")
+            
+            # Disable send button during transmission
+            self.ui.pushButton_send.setEnabled(False)
+            
+            # Send in worker thread
+            self.worker_thread = WorkerThread(self._send_uds, message_bytes)
+            self.worker_thread.finished.connect(self._on_send_finished)
+            self.worker_thread.start()
             
         except ValueError as e:
             self.log_error(f"Invalid hex format in message '{message_name}': {e}")
@@ -1462,11 +1564,24 @@ class MainWindow(QMainWindow):
         name = self.messages[row]["name"]
         
         try:
-            payload_data = bytes.fromhex(message_hex.replace(" ", ""))
-            self.log_info(f"[PERIODIC] {name}: {message_hex}")
-            self.send_diagnostic_message(payload_data)
+            # Parse message bytes
+            hex_str = message_hex.replace('0x', '').replace('0X', '')
+            hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
+            hex_str = hex_str.replace(' ', '')
+            message_bytes = bytes.fromhex(hex_str)
+            
+            # Log sending periodic message
+            hex_display = ' '.join(f'{b:02X}' for b in message_bytes)
+            self.log_message(f"TX [PERIODIC-{name}]: {hex_display}", "SEND")
+            
+            # Send in worker thread (don't disable UI since periodic)
+            worker = WorkerThread(self._send_uds, message_bytes)
+            worker.finished.connect(lambda result: self._on_periodic_send_finished(result, name))
+            worker.start()
+            
         except Exception as e:
             logger.error(f"Failed to send periodic message '{name}': {e}")
+            self.log_error(f"Periodic message '{name}' failed: {e}")
     
     def on_message_cell_clicked(self, row: int, col: int):
         """Handle message table cell click."""
@@ -1529,7 +1644,7 @@ class MainWindow(QMainWindow):
     
     def on_send_sequence(self):
         """Send selected messages in sequence."""
-        if not self.is_connected:
+        if not self.is_connected or not self.doip_session:
             QMessageBox.warning(self, "Not Connected", "Please connect to target before sending sequence.")
             return
         
@@ -1550,28 +1665,81 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No Selection", "Please select messages to send in sequence.")
             return
         
-        self.log_info(f"[SEQUENCE] Sending {len(sequence)} messages...")
+        self.log_message(f"[SEQUENCE] Sending {len(sequence)} messages...", "INFO")
         
-        # Send messages with 100ms delay between each
+        # Disable send button during sequence
+        self.ui.pushButton_send.setEnabled(False)
+        self.ui.pushButton_send_sequence.setEnabled(False)
+        
+        # Start sequence in worker thread
+        self.worker_thread = WorkerThread(self._send_sequence_worker, sequence)
+        self.worker_thread.finished.connect(self._on_sequence_finished)
+        self.worker_thread.start()
+    
+    def _send_sequence_worker(self, sequence):
+        """Worker function to send sequence of messages."""
+        results = []
         for i, msg_data in enumerate(sequence):
             try:
                 message_hex = msg_data["message"]
                 name = msg_data["name"]
-                payload_data = bytes.fromhex(message_hex.replace(" ", ""))
                 
-                self.log_info(f"[SEQUENCE {i+1}/{len(sequence)}] {name}: {message_hex}")
-                self.send_diagnostic_message(payload_data)
+                # Parse message bytes
+                hex_str = message_hex.replace('0x', '').replace('0X', '')
+                hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
+                hex_str = hex_str.replace(' ', '')
+                message_bytes = bytes.fromhex(hex_str)
+                
+                # Send using _send_uds (blocking in worker thread)
+                result = self._send_uds(message_bytes)
+                
+                results.append({
+                    "index": i + 1,
+                    "name": name,
+                    "message": message_hex,
+                    "result": result
+                })
                 
                 # Add delay between messages (except last one)
                 if i < len(sequence) - 1:
-                    QThread.msleep(100)
+                    import time
+                    time.sleep(0.1)  # 100ms delay
                     
             except Exception as e:
                 logger.error(f"Failed to send sequence message '{msg_data['name']}': {e}")
-                self.log_error(f"Sequence failed at message {i+1}: {e}")
+                results.append({
+                    "index": i + 1,
+                    "name": msg_data["name"],
+                    "message": msg_data["message"],
+                    "error": str(e)
+                })
                 break
         
-        self.log_info("[SEQUENCE] Complete")
+        return results
+    
+    def _on_sequence_finished(self, results):
+        """Handle sequence send completion."""
+        # Re-enable buttons
+        if self.is_connected:
+            self.ui.pushButton_send.setEnabled(True)
+        self.ui.pushButton_send_sequence.setEnabled(True)
+        
+        # Log results
+        success_count = sum(1 for r in results if "error" not in r and r.get("result", {}).get("success", False))
+        total_count = len(results)
+        
+        self.log_message(f"[SEQUENCE] Complete: {success_count}/{total_count} messages sent successfully", "INFO")
+        
+        # Log any errors
+        for result in results:
+            if "error" in result:
+                self.log_error(f"[SEQUENCE {result['index']}] {result['name']}: {result['error']}")
+    
+    def _on_periodic_send_finished(self, result: dict, message_name: str):
+        """Handle periodic message send completion."""
+        if not result.get("success", False):
+            error_msg = result.get("error", "Unknown error")
+            logger.error(f"Periodic message '{message_name}' failed: {error_msg}")
     
     def on_messages_reordered(self, parent, start, end, destination, row):
         """Handle message table row reorder via drag-drop."""
@@ -1593,7 +1761,7 @@ class MainWindow(QMainWindow):
         if new_messages:
             self.messages = new_messages
             self.save_messages()
-            self.log_info("Message order updated")
+            self.log_message("Message order updated", "INFO")
 
 class WorkerThread(QThread):
     finished = pyqtSignal(object)

@@ -4,6 +4,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional, List
+from collections import deque
 from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog, QTableWidgetItem, QDialog, QCheckBox
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread
 from PyQt6.QtGui import QTextCursor, QColor
@@ -14,7 +15,19 @@ import os
 import json
 
 from utils.logger import get_logger
-from utils.config import DATA_DIR, SECA_TOOL_DIR
+from utils.config import (
+    DATA_DIR, 
+    SECA_TOOL_DIR,
+    CONFIG_FILE,
+    MESSAGE_FILE,
+    DEVICES_CONFIG_FILE,
+    PERIODIC_SEND_STEP_MS,
+    COL_WIDTH_SEND_BTN,
+    COL_WIDTH_SEQ_CHECK,
+    COL_WIDTH_NAME,
+    COL_WIDTH_PERIODIC_CHECK,
+    COL_WIDTH_PERIOD_SPIN
+)
 
 LOG_DIR = os.path.join(os.path.dirname(DATA_DIR), ".log")
 
@@ -38,10 +51,71 @@ class uiData_Config:
     target_addr: int
     mac_address: str
 
-@dataclass
 class uiData_udsMessage:
-    uds_message     : bytes
-    uds_message_text: str
+    """UDS Message data with parsing and formatting capabilities."""
+    
+    def __init__(self, uds_message: bytes, uds_message_text: str):
+        """
+        Initialize UDS message.
+        
+        Args:
+            uds_message: UDS message as bytes
+            uds_message_text: Original text representation
+        """
+        self.uds_message = uds_message
+        self.uds_message_text = uds_message_text
+    
+    @classmethod
+    def from_hex_string(cls, hex_string: str) -> 'uiData_udsMessage':
+        """
+        Build UDS message from hex string.
+        
+        Args:
+            hex_string: Hex string (e.g., "22 F1 90", "22F190", "0x22 0xF1 0x90")
+            
+        Returns:
+            uiData_udsMessage instance
+            
+        Raises:
+            ValueError: If hex string is invalid or empty
+        """
+        if not hex_string or not hex_string.strip():
+            raise ValueError("Hex string is empty")
+        
+        # Normalize separators
+        normalized = hex_string.replace('0x', '').replace('0X', '')
+        normalized = normalized.replace(',', ' ').replace('-', ' ').replace(':', ' ')
+        normalized = normalized.replace(' ', '')  # Remove all spaces
+        
+        if len(normalized) % 2 != 0:
+            raise ValueError(f"Hex string must have even number of digits: {hex_string}")
+        
+        try:
+            message_bytes = bytes.fromhex(normalized)
+        except ValueError as e:
+            raise ValueError(f"Invalid hex format: {hex_string} - {e}")
+        
+        return cls(uds_message=message_bytes, uds_message_text=hex_string)
+    
+    def to_hex_string(self, separator: str = ' ') -> str:
+        """
+        Convert UDS message bytes to hex string.
+        
+        Args:
+            separator: Separator between hex bytes (default: ' ')
+            
+        Returns:
+            Hex string representation (e.g., "22 F1 90")
+        """
+        return separator.join(f'{b:02X}' for b in self.uds_message)
+    
+    def __len__(self) -> int:
+        """Return length of UDS message in bytes."""
+        return len(self.uds_message)
+    
+    def __repr__(self) -> str:
+        """String representation for debugging."""
+        return f"uiData_udsMessage({self.to_hex_string()})"
 
 @dataclass
 class uiData        : 
@@ -62,9 +136,6 @@ class MainWindow(QMainWindow):
     # Signals for communication
     connect_requested = pyqtSignal(uiData_Config)
     send_requested    = pyqtSignal(bytes)
-    
-    CONFIG_FILE = os.path.join(DATA_DIR, "fdoip_config.json")
-    MESSAGE_FILE = os.path.join(DATA_DIR, "fdoip_messages.json")
     
     def __init__(self):
         """Initialize main window."""
@@ -90,6 +161,10 @@ class MainWindow(QMainWindow):
         
         # Periodic message timers {row: QTimer}
         self.periodic_timers = {}
+        
+        # Message queue system (FIFO queue for sequential sending)
+        self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
+        self.is_sending_busy = False  # Flag to track if a send is in progress
         
         # Log file settings
         self.log_file_path = None
@@ -125,12 +200,11 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)  # Name
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)  # Periodic checkbox
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)  # Period spinbox
-        header.resizeSection(0, 45)  # Send: 45px
-        header.resizeSection(1, 40)  # Seq: 40px
-        header.resizeSection(3, 150)  # Name: 150px
-        header.resizeSection(4, 50)  # Periodic: 50px
-        header.resizeSection(5, 85)  # Period: 85px (đủ "10000 ms")
-        header.resizeSection(3, 150)  # Name: 150px
+        header.resizeSection(0, COL_WIDTH_SEND_BTN)
+        header.resizeSection(1, COL_WIDTH_SEQ_CHECK)
+        header.resizeSection(3, COL_WIDTH_NAME)
+        header.resizeSection(4, COL_WIDTH_PERIODIC_CHECK)
+        header.resizeSection(5, COL_WIDTH_PERIOD_SPIN)
         self.ui.lineEdit_source_addr.setText("0x0E80")
         self.ui.lineEdit_target_addr.setText("0x1234")
         
@@ -350,7 +424,7 @@ class MainWindow(QMainWindow):
                 config_dict = dict(config)
             with open(self.CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(config_dict, f, indent=2)
-            self.log_message(f"Config saved to {self.CONFIG_FILE}", "INFO")
+            self.log_message(f"Config saved to {CONFIG_FILE}", "INFO")
         except Exception as e:
             self.log_message(f"Failed to save config: {e}", "ERROR")
 
@@ -358,10 +432,10 @@ class MainWindow(QMainWindow):
         """
         Load config from JSON file if exists and set UI fields.
         """
-        if not os.path.exists(self.CONFIG_FILE):
+        if not os.path.exists(CONFIG_FILE):
             return
         try:
-            with open(self.CONFIG_FILE, "r", encoding="utf-8") as f:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 config = json.load(f)
             # Set UI fields if present in config
             self.ui.lineEdit_source_ip.setText(config.get("source_ip", ""))
@@ -391,10 +465,9 @@ class MainWindow(QMainWindow):
         try:
             # Load existing device configs
             device_configs = {}
-            devices_config_file = os.path.join(DATA_DIR, "fdoip_devices.json")
             
-            if os.path.exists(devices_config_file):
-                with open(devices_config_file, "r", encoding="utf-8") as f:
+            if os.path.exists(DEVICES_CONFIG_FILE):
+                with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
                     device_configs = json.load(f)
             
             # Save config for this device
@@ -406,7 +479,7 @@ class MainWindow(QMainWindow):
             device_configs[device_key] = config_dict
             
             # Write back to file
-            with open(devices_config_file, "w", encoding="utf-8") as f:
+            with open(DEVICES_CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(device_configs, f, indent=2)
             
             logger.debug(f"Device config saved for {device_key}")
@@ -424,12 +497,10 @@ class MainWindow(QMainWindow):
             Device configuration dict or None if not found
         """
         try:
-            devices_config_file = os.path.join(DATA_DIR, "fdoip_devices.json")
-            
-            if not os.path.exists(devices_config_file):
+            if not os.path.exists(DEVICES_CONFIG_FILE):
                 return None
             
-            with open(devices_config_file, "r", encoding="utf-8") as f:
+            with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
                 device_configs = json.load(f)
             
             return device_configs.get(device_key, None)
@@ -444,19 +515,11 @@ class MainWindow(QMainWindow):
             return
             
         try:
-            uds_msg = self.get_uds_message()
+            # Get message from UI input field
+            uds_data = self.get_uds_message()
             
-            # Log sending message
-            hex_str = ' '.join(f'{b:02X}' for b in uds_msg.uds_message)
-            self.log_message(f"TX: {hex_str}", "SEND")
-            
-            # Disable send button during transmission
-            self.ui.pushButton_send.setEnabled(False)
-            
-            # Send in worker thread
-            self.worker_thread = WorkerThread(self._send_uds, uds_msg.uds_message)
-            self.worker_thread.finished.connect(self._on_send_finished)
-            self.worker_thread.start()
+            # Queue and send
+            self._queue_and_send_uds(uds_data.uds_message, "Manual Send")
             
         except ValueError as e:
             self.log_error(f"Invalid UDS message: {e}")
@@ -575,10 +638,10 @@ class MainWindow(QMainWindow):
         
     def get_uds_message(self) -> uiData_udsMessage:
         """
-        Get UDS message from UI and convert to bytes.
+        Get UDS message from UI input field.
         
         Returns:
-            uiData_udsMessage: UDS message data
+            uiData_udsMessage instance
             
         Raises:
             ValueError: If message format is invalid
@@ -587,24 +650,9 @@ class MainWindow(QMainWindow):
         
         if not message_text:
             raise ValueError("UDS message cannot be empty")
-            
-        # Normalize separators
-        hex_str = message_text.replace('0x', '').replace('0X', '')
-        hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
-        hex_str = hex_str.replace(' ', '')  # Remove all spaces
         
-        if len(hex_str) % 2 != 0:
-            raise ValueError("UDS message must have even number of hex characters")
-            
-        try:
-            message_bytes = bytes.fromhex(hex_str)
-        except ValueError:
-            raise ValueError("Invalid hex format. Use format: 22 F1 90 or 22F190")
-            
-        return uiData_udsMessage(
-            uds_message      = message_bytes,
-            uds_message_text = message_text
-        )
+        # Use class method to build from hex string
+        return uiData_udsMessage.from_hex_string(message_text)
         
     def set_network_interfaces(self, interfaces: List[str]):
         """
@@ -663,6 +711,10 @@ class MainWindow(QMainWindow):
                 self.log_error(f"Error during disconnect: {e}")
             finally:
                 self.doip_session = None
+        
+        # Clear send queue and reset busy flag
+        self.send_queue.clear()
+        self.is_sending_busy = False
         
         # Close log file if open
         self._close_log_file()
@@ -862,6 +914,99 @@ class MainWindow(QMainWindow):
             if result.get("fatal", False):
                 self.log_warning("Connection lost, disconnecting...")
                 self.disconnect_device()
+    
+    # ==================== Unified Message Sending Methods ====================
+    
+    def _queue_and_send_uds(self, uds_bytes: bytes, description: str = "UDS Message"):
+        """
+        Queue UDS message for sending. If no send is in progress, send immediately.
+        This ensures only one message is sent at a time (MCU limitation).
+        
+        Args:
+            uds_bytes: UDS message bytes to send
+            description: Description for logging
+        """
+        if not self.is_connected or not self.doip_session:
+            self.log_error("Not connected to device")
+            return
+        
+        # Add to queue
+        self.send_queue.append((uds_bytes, description))
+        
+        # Process queue if not busy
+        self._process_send_queue()
+    
+    def _process_send_queue(self):
+        """
+        Process the send queue. Send next message if not busy.
+        """
+        if self.is_sending_busy:
+            # Already sending, will process queue when current send finishes
+            return
+        
+        if not self.send_queue:
+            # Queue is empty
+            return
+        
+        if not self.is_connected or not self.doip_session:
+            # Clear queue if disconnected
+            self.send_queue.clear()
+            self.log_error("Queue cleared: Not connected")
+            return
+        
+        # Get next message from queue
+        uds_bytes, description = self.send_queue.popleft()
+        
+        # Mark as busy
+        self.is_sending_busy = True
+        
+        # Log
+        hex_str = ' '.join(f'{b:02X}' for b in uds_bytes)
+        self.log_message(f"Sending {description}: {hex_str}", "SEND")
+        
+        # Send in worker thread
+        self.worker_thread = WorkerThread(self._send_uds, uds_bytes)
+        self.worker_thread.finished.connect(self._on_queued_send_finished)
+        self.worker_thread.start()
+    
+    def _on_queued_send_finished(self, result: dict):
+        """
+        Handle queued send result. Process next message in queue.
+        
+        Args:
+            result: Send result dict with 'success', 'response', 'error' keys
+        """
+        # Mark as not busy
+        self.is_sending_busy = False
+        
+        if result["success"]:
+            response = result["response"]
+            response_hex = ' '.join(f'{b:02X}' for b in response)
+            self.log_message(f"RX: {response_hex}", "RECV")
+            self.log_message(f"   From: 0x{result['src_addr']:04X} → To: 0x{result['tgt_addr']:04X}", "INFO")
+            
+            # Parse response type
+            if len(response) > 0:
+                if response[0] == 0x7F and len(response) >= 3:
+                    self.log_warning(f"   Negative Response (NRC: 0x{response[2]:02X})")
+                else:
+                    self.log_message(f"   Positive Response (Service: 0x{response[0]:02X})", "INFO")
+        else:
+            self.log_error(f"Send failed: {result['error']}")
+            # On error, clear the queue to prevent cascading failures
+            if self.send_queue:
+                queue_size = len(self.send_queue)
+                self.send_queue.clear()
+                self.log_warning(f"Cleared {queue_size} pending message(s) from queue due to error")
+            
+            # Fatal errors require disconnect
+            if result.get("fatal", False):
+                self.log_warning("Connection lost, disconnecting...")
+                self.disconnect_device()
+                return
+        
+        # Process next message in queue (if any)
+        self._process_send_queue()
 
     def get_ui_data(self) -> uiData:
         """
@@ -913,17 +1058,8 @@ class MainWindow(QMainWindow):
             command: UDS command bytes
             description: Description for logging
         """
-        if not self.is_connected or not self.doip_session:
-            self.log_error(f"Cannot send {description}: Not connected")
-            return
-        
-        hex_str = ' '.join(f'{b:02X}' for b in command)
-        self.log_message(f"Sending {description}: {hex_str}", "SEND")
-        
-        # Send in worker thread
-        worker = WorkerThread(self._send_uds, command)
-        worker.finished.connect(lambda result: self._on_diagnostic_send_finished(result, description))
-        worker.start()
+        # Use unified queue-based send
+        self._queue_and_send_uds(command, description)
     
     def _on_diagnostic_send_finished(self, result: dict, description: str):
         """Handle diagnostic command send result."""
@@ -953,13 +1089,16 @@ class MainWindow(QMainWindow):
     def _send_tester_present(self):
         """Internal method to send tester present (called by timer)."""
         if self.is_connected and self.doip_session:
-            try:
-                # Send tester present silently (no log for auto sends)
-                worker = WorkerThread(self._send_uds, bytes([0x3E, 0x00]))
-                # Don't connect to finished signal to avoid spam in log
-                worker.start()
-            except Exception as e:
-                logger.debug(f"Auto tester present failed: {e}")
+            # Only send if not busy (don't interrupt other operations)
+            if not self.is_sending_busy:
+                try:
+                    # Send without waiting for response (background)
+                    self.doip_session.send_uds(bytes([0x3E, 0x00]))
+                    self.log_message("Auto Tester Present (3E 00) sent", "INFO")
+                except Exception as e:
+                    self.log_warning(f"Auto Tester Present failed: {e}")
+            else:
+                logger.debug("Skipped auto Tester Present (send in progress)")
     
     def on_keep_session_toggled(self, checked: bool):
         """Handle keep session toggle."""
@@ -996,9 +1135,9 @@ class MainWindow(QMainWindow):
         self.log_message(f"Sending seed request: {hex_str}", "SEND")
         
         # Send seed request
-        worker = WorkerThread(self._send_uds, seed_request)
-        worker.finished.connect(lambda result: self._on_seed_received(result, level))
-        worker.start()
+        self.worker = WorkerThread(self._send_uds, seed_request)
+        self.worker.finished.connect(lambda result: self._on_seed_received(result, level))
+        self.worker.start()
     
     def _on_seed_received(self, result: dict, level: int):
         """Handle seed response and send key."""
@@ -1038,13 +1177,13 @@ class MainWindow(QMainWindow):
     
     def load_messages(self):
         """Load message templates from file."""
-        if not os.path.exists(self.MESSAGE_FILE):
+        if not os.path.exists(MESSAGE_FILE):
             # Create default messages
             self._create_default_messages()
             return
         
         try:
-            with open(self.MESSAGE_FILE, "r", encoding="utf-8") as f:
+            with open(MESSAGE_FILE, "r", encoding="utf-8") as f:
                 self.messages = json.load(f)
             
             self._populate_message_table(self.messages)
@@ -1057,7 +1196,7 @@ class MainWindow(QMainWindow):
     def save_messages(self):
         """Save message templates to file."""
         try:
-            with open(self.MESSAGE_FILE, "w", encoding="utf-8") as f:
+            with open(MESSAGE_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.messages, f, indent=2)
             
             logger.debug(f"Saved {len(self.messages)} message templates")
@@ -1152,9 +1291,12 @@ class MainWindow(QMainWindow):
             # Column 5: Period spinbox
             spin_period = QSpinBox()
             spin_period.setRange(50, 10000)
+            spin_period.setSingleStep(PERIODIC_SEND_STEP_MS)
             spin_period.setValue(message.get("period_ms", 200))
             spin_period.setSuffix(" ms")
             spin_period.setEnabled(periodic)
+            # Round up to nearest step when value changes
+            spin_period.valueChanged.connect(lambda value, s=spin_period: self._round_spinbox_value(s, value))
             self.ui.tableWidget_messages.setCellWidget(row, 5, spin_period)
             
             # Start periodic timer if needed
@@ -1348,43 +1490,36 @@ class MainWindow(QMainWindow):
         self._send_message_from_row(row)
     
     def _send_message_from_row(self, row):
-        """Send message from table row."""
+        """
+        Send UDS message from a table row.
+        
+        Args:
+            row: Row index in message table
+        """
         if not self.is_connected or not self.doip_session:
             self.log_error("Not connected to device")
             return
         
-        # Column 2 is the message hex, column 3 is the name
-        message_item = self.ui.tableWidget_messages.item(row, 2)
+        # Get message hex from row
+        hex_item = self.ui.tableWidget_messages.item(row, 2)
         name_item = self.ui.tableWidget_messages.item(row, 3)
         
-        if not message_item:
+        if not hex_item or not hex_item.text().strip():
+            self.log_error(f"Empty message at row {row+1}")
             return
         
-        message_hex = message_item.text()
-        message_name = name_item.text() if name_item else "Message"
+        hex_str = hex_item.text().strip()
+        message_name = name_item.text() if name_item else f"Message {row+1}"
         
         try:
-            # Convert hex string to bytes
-            hex_str = message_hex.replace('0x', '').replace('0X', '')
-            hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
-            hex_str = hex_str.replace(' ', '')
+            # Build UDS message from hex string using class method
+            uds_message = uiData_udsMessage.from_hex_string(hex_str)
             
-            message_bytes = bytes.fromhex(hex_str)
-            
-            # Log sending message with name
-            hex_display = ' '.join(f'{b:02X}' for b in message_bytes)
-            self.log_message(f"TX [{message_name}]: {hex_display}", "SEND")
-            
-            # Disable send button during transmission
-            self.ui.pushButton_send.setEnabled(False)
-            
-            # Send in worker thread
-            self.worker_thread = WorkerThread(self._send_uds, message_bytes)
-            self.worker_thread.finished.connect(self._on_send_finished)
-            self.worker_thread.start()
+            # Queue and send
+            self._queue_and_send_uds(uds_message.uds_message, f"'{message_name}'")
             
         except ValueError as e:
-            self.log_error(f"Invalid hex format in message '{message_name}': {e}")
+            self.log_error(f"Invalid hex in '{message_name}': {e}")
     
     # ==================== Log Auto-Save Methods ====================
     
@@ -1496,6 +1631,25 @@ class MainWindow(QMainWindow):
     
     # ===== Periodic Sending Methods =====
     
+    def _round_spinbox_value(self, spinbox: QSpinBox, value: int):
+        """
+        Round spinbox value to nearest step when manually entered.
+        
+        Args:
+            spinbox: The QSpinBox widget
+            value: Current value
+        """
+        step = PERIODIC_SEND_STEP_MS
+        remainder = value % step
+        
+        if remainder != 0:
+            # Round up to nearest step
+            rounded_value = value + (step - remainder)
+            # Block signals to avoid infinite loop
+            spinbox.blockSignals(True)
+            spinbox.setValue(rounded_value)
+            spinbox.blockSignals(False)
+    
     def _on_periodic_toggled(self, row: int, checked: bool):
         """Handle periodic checkbox toggle."""
         # Enable/disable period spinbox
@@ -1556,31 +1710,35 @@ class MainWindow(QMainWindow):
         logger.debug("Stopped all periodic timers")
     
     def _send_periodic_message(self, row: int):
-        """Send periodic message from row."""
-        if not self.is_connected or row >= len(self.messages):
+        """
+        Send periodic message from a table row (called by QTimer).
+        Only sends if no other send operation is in progress.
+        
+        Args:
+            row: Row index in message table
+        """
+        if not self.is_connected or not self.doip_session:
+            # Stop timer if disconnected
+            self._stop_periodic_timer(row)
+            return
+        
+        # Skip if busy (respect one-at-a-time constraint)
+        if self.is_sending_busy or self.send_queue:
+            logger.debug(f"Skipped periodic message (row {row+1}): send in progress")
+            return
+        
+        if row >= len(self.messages):
             return
         
         message_hex = self.messages[row]["message"]
         name = self.messages[row]["name"]
         
         try:
-            # Parse message bytes
-            hex_str = message_hex.replace('0x', '').replace('0X', '')
-            hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
-            hex_str = hex_str.replace(' ', '')
-            message_bytes = bytes.fromhex(hex_str)
-            
-            # Log sending periodic message
-            hex_display = ' '.join(f'{b:02X}' for b in message_bytes)
-            self.log_message(f"TX [PERIODIC-{name}]: {hex_display}", "SEND")
-            
-            # Send in worker thread (don't disable UI since periodic)
-            worker = WorkerThread(self._send_uds, message_bytes)
-            worker.finished.connect(lambda result: self._on_periodic_send_finished(result, name))
-            worker.start()
-            
-        except Exception as e:
-            logger.error(f"Failed to send periodic message '{name}': {e}")
+            # Build and queue message using class method
+            uds_message = uiData_udsMessage.from_hex_string(message_hex)
+            self._queue_and_send_uds(uds_message.uds_message, f"Periodic: {name}")
+        except ValueError as e:
+            logger.error(f"Periodic send failed for '{name}': {e}")
             self.log_error(f"Periodic message '{name}' failed: {e}")
     
     def on_message_cell_clicked(self, row: int, col: int):
@@ -1643,12 +1801,19 @@ class MainWindow(QMainWindow):
     # ===== Sequence Sending Methods =====
     
     def on_send_sequence(self):
-        """Send selected messages in sequence."""
+        """
+        Send all messages marked for sequence in order.
+        Uses queue to ensure sequential sending with proper response waiting.
+        """
         if not self.is_connected or not self.doip_session:
-            QMessageBox.warning(self, "Not Connected", "Please connect to target before sending sequence.")
+            self.log_error("Not connected to device")
             return
         
-        # Collect checked messages
+        if self.is_sending_busy or self.send_queue:
+            self.log_error("Cannot start sequence: send operation in progress or queue not empty")
+            return
+        
+        # Collect messages marked for sequence (col 1 checkbox)
         sequence = []
         for row in range(self.ui.tableWidget_messages.rowCount()):
             chk_widget = self.ui.tableWidget_messages.cellWidget(row, 1)
@@ -1656,90 +1821,27 @@ class MainWindow(QMainWindow):
                 chk_sequence = chk_widget.findChild(QCheckBox)
                 if chk_sequence and chk_sequence.isChecked() and row < len(self.messages):
                     sequence.append({
-                        "row": row,
-                        "name": self.messages[row]["name"],
-                        "message": self.messages[row]["message"]
+                        'hex': self.messages[row]["message"],
+                        'name': self.messages[row]["name"]
                     })
         
         if not sequence:
-            QMessageBox.information(self, "No Selection", "Please select messages to send in sequence.")
+            self.log_warning("No messages selected for sequence")
             return
         
-        self.log_message(f"[SEQUENCE] Sending {len(sequence)} messages...", "INFO")
+        self.log_message(f"Starting sequence send: {len(sequence)} message(s)", "INFO")
         
-        # Disable send button during sequence
-        self.ui.pushButton_send.setEnabled(False)
-        self.ui.pushButton_send_sequence.setEnabled(False)
-        
-        # Start sequence in worker thread
-        self.worker_thread = WorkerThread(self._send_sequence_worker, sequence)
-        self.worker_thread.finished.connect(self._on_sequence_finished)
-        self.worker_thread.start()
-    
-    def _send_sequence_worker(self, sequence):
-        """Worker function to send sequence of messages."""
-        results = []
-        for i, msg_data in enumerate(sequence):
+        # Queue all messages
+        for msg in sequence:
             try:
-                message_hex = msg_data["message"]
-                name = msg_data["name"]
-                
-                # Parse message bytes
-                hex_str = message_hex.replace('0x', '').replace('0X', '')
-                hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ')
-                hex_str = hex_str.replace(' ', '')
-                message_bytes = bytes.fromhex(hex_str)
-                
-                # Send using _send_uds (blocking in worker thread)
-                result = self._send_uds(message_bytes)
-                
-                results.append({
-                    "index": i + 1,
-                    "name": name,
-                    "message": message_hex,
-                    "result": result
-                })
-                
-                # Add delay between messages (except last one)
-                if i < len(sequence) - 1:
-                    import time
-                    time.sleep(0.1)  # 100ms delay
-                    
-            except Exception as e:
-                logger.error(f"Failed to send sequence message '{msg_data['name']}': {e}")
-                results.append({
-                    "index": i + 1,
-                    "name": msg_data["name"],
-                    "message": msg_data["message"],
-                    "error": str(e)
-                })
-                break
+                uds_message = uiData_udsMessage.from_hex_string(msg['hex'])
+                self.send_queue.append((uds_message.uds_message, f"Sequence: {msg['name']}"))
+            except ValueError as e:
+                self.log_error(f"Skipping '{msg['name']}': {e}")
         
-        return results
+        # Start processing queue
+        self._process_send_queue()
     
-    def _on_sequence_finished(self, results):
-        """Handle sequence send completion."""
-        # Re-enable buttons
-        if self.is_connected:
-            self.ui.pushButton_send.setEnabled(True)
-        self.ui.pushButton_send_sequence.setEnabled(True)
-        
-        # Log results
-        success_count = sum(1 for r in results if "error" not in r and r.get("result", {}).get("success", False))
-        total_count = len(results)
-        
-        self.log_message(f"[SEQUENCE] Complete: {success_count}/{total_count} messages sent successfully", "INFO")
-        
-        # Log any errors
-        for result in results:
-            if "error" in result:
-                self.log_error(f"[SEQUENCE {result['index']}] {result['name']}: {result['error']}")
-    
-    def _on_periodic_send_finished(self, result: dict, message_name: str):
-        """Handle periodic message send completion."""
-        if not result.get("success", False):
-            error_msg = result.get("error", "Unknown error")
-            logger.error(f"Periodic message '{message_name}' failed: {error_msg}")
     
     def on_messages_reordered(self, parent, start, end, destination, row):
         """Handle message table row reorder via drag-drop."""

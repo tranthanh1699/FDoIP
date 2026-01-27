@@ -35,7 +35,9 @@
   - không trộn lung tung với Qt event loop; nếu có, dùng chiến lược rõ ràng (vd: qasync) và ghi chú.
 - Cập nhật UI:
   - Chỉ cập nhật UI từ main thread (qua signals hoặc `QMetaObject.invokeMethod`).
-
+  - File ui_mainwindow.py được gen ra từ file ui_mainwindow.ui thông qua script ui_to_py.bat, không chỉnh sửa trực tiếp.
+  - Muốn chỉnh sửa UI, chỉ được phép modify file ui_mainwindow.ui và chạy lại script ui_to_py.bat để gen lại file ui_mainwindow.py.
+  
 ## 5) Quy tắc DoIP (ISO 13400) & Ethernet
 - Implement/giữ các thành phần chính:
   - DoIP header parse/serialize (protocol version, inverse version, payload type, payload length)

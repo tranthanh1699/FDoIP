@@ -288,17 +288,52 @@ class MainWindow(QMainWindow):
         self.ui.checkBox_auto_save_log.toggled.connect(self.on_auto_save_log_toggled)
         self.ui.pushButton_browse_log.clicked.connect(self.on_browse_log_path)
 
+    def _cleanup_worker_thread(self):
+        """Cleanup existing worker thread before creating new one."""
+        if self.worker_thread is not None:
+            try:
+                if self.worker_thread.isRunning():
+                    logger.warning("Force stopping running worker thread")
+                    self.worker_thread.quit()
+                    self.worker_thread.wait(1000)  # Wait max 1 second
+                    if self.worker_thread.isRunning():
+                        logger.error("Worker thread did not stop gracefully")
+                        self.worker_thread.terminate()
+                        self.worker_thread.wait()
+                
+                # Disconnect all signals
+                try:
+                    self.worker_thread.finished.disconnect()
+                except TypeError:
+                    pass  # No connections
+                
+                self.worker_thread.deleteLater()
+            except Exception as e:
+                logger.error(f"Error cleaning up worker thread: {e}")
+            finally:
+                self.worker_thread = None
+                self.is_worker_busy = False
+
     def on_scan_clicked(self):
         """Handle scan button click."""
+        if self.is_worker_busy:
+            self.log_warning("Operation in progress, please wait...")
+            return
+        
         self.log_message("Scanning for DoIP devices...", "INFO")
         self.ui.pushButton_scan.setEnabled(False)
 
+        # Cleanup old worker
+        self._cleanup_worker_thread()
+        
+        self.is_worker_busy = True
         self.worker_thread = WorkerThread(scan_devices)
         self.worker_thread.finished.connect(self._on_scan_finished)
         self.worker_thread.start()
     
     def _on_scan_finished(self, devices):
         """Handle scan results."""
+        self.is_worker_busy = False
         self.ui.pushButton_scan.setEnabled(True)
         
         if not devices:
@@ -712,9 +747,12 @@ class MainWindow(QMainWindow):
             finally:
                 self.doip_session = None
         
-        # Clear send queue and reset busy flag
+        # Clear send queue and reset busy flags
         self.send_queue.clear()
         self.is_sending_busy = False
+        
+        # Cleanup worker thread
+        self._cleanup_worker_thread()
         
         # Close log file if open
         self._close_log_file()
@@ -824,6 +862,7 @@ class MainWindow(QMainWindow):
     
     def _on_connect_finished(self, result: dict):
         """Handle connection result (runs in main thread)."""
+        self.is_worker_busy = False
         self.ui.pushButton_connect.setEnabled(True)
         
         if result["success"]:
@@ -940,8 +979,9 @@ class MainWindow(QMainWindow):
         """
         Process the send queue. Send next message if not busy.
         """
-        if self.is_sending_busy:
-            # Already sending, will process queue when current send finishes
+        if self.is_sending_busy or self.is_worker_busy:
+            # Already sending or worker busy, will process queue when finished
+            logger.debug("Skip process_send_queue: busy")
             return
         
         if not self.send_queue:
@@ -959,10 +999,14 @@ class MainWindow(QMainWindow):
         
         # Mark as busy
         self.is_sending_busy = True
+        self.is_worker_busy = True
         
         # Log
         hex_str = ' '.join(f'{b:02X}' for b in uds_bytes)
         self.log_message(f"Sending {description}: {hex_str}", "SEND")
+        
+        # Cleanup old worker
+        self._cleanup_worker_thread()
         
         # Send in worker thread
         self.worker_thread = WorkerThread(self._send_uds, uds_bytes)
@@ -978,6 +1022,7 @@ class MainWindow(QMainWindow):
         """
         # Mark as not busy
         self.is_sending_busy = False
+        self.is_worker_busy = False
         
         if result["success"]:
             response = result["response"]
@@ -1090,7 +1135,7 @@ class MainWindow(QMainWindow):
         """Internal method to send tester present (called by timer)."""
         if self.is_connected and self.doip_session:
             # Only send if not busy (don't interrupt other operations)
-            if not self.is_sending_busy:
+            if not self.is_sending_busy and not self.is_worker_busy:
                 try:
                     # Send without waiting for response (background)
                     self.doip_session.send_uds(bytes([0x3E, 0x00]))
@@ -1131,47 +1176,15 @@ class MainWindow(QMainWindow):
         # 2. Send key (27 XX+1 + key bytes)
         
         seed_request = bytes([0x27, level])
-        hex_str = ' '.join(f'{b:02X}' for b in seed_request)
-        self.log_message(f"Sending seed request: {hex_str}", "SEND")
         
-        # Send seed request
-        self.worker = WorkerThread(self._send_uds, seed_request)
-        self.worker.finished.connect(lambda result: self._on_seed_received(result, level))
-        self.worker.start()
+        # Queue the seed request (will be sent via normal queue mechanism)
+        self._queue_and_send_uds(seed_request, f"Security Seed Request (27 {level:02X})")
+        
+        # Note: Response handling for key calculation needs to be implemented
+        # Currently seed response will be logged normally via _on_queued_send_finished
+        self.log_warning("Security key calculation not implemented - seed will be displayed in log")
     
-    def _on_seed_received(self, result: dict, level: int):
-        """Handle seed response and send key."""
-        if not result["success"]:
-            self.log_error(f"Seed request failed: {result['error']}")
-            return
-        
-        response = result["response"]
-        hex_str = ' '.join(f'{b:02X}' for b in response)
-        self.log_message(f"Seed response: {hex_str}", "RECV")
-        
-        # Check if positive response (67 XX ...)
-        if len(response) < 2 or response[0] != 0x67:
-            self.log_error(f"Unexpected seed response: {hex_str}")
-            return
-        
-        # Extract seed (skip service ID and sub-function)
-        if len(response) < 3:
-            self.log_warning("Seed response too short, assuming already unlocked")
-            return
-        
-        seed = response[2:]
-        seed_hex = ' '.join(f'{b:02X}' for b in seed)
-        self.log_message(f"Received seed: {seed_hex}", "INFO")
-        
-        # TODO: Calculate key from seed
-        # For now, send dummy key (replace with actual security algorithm)
-        self.log_warning("Security key calculation not implemented yet")
-        self.log_message("To implement: Use external tool or algorithm to calculate key from seed", "INFO")
-        
-        # Example: Send key (this will likely fail without proper calculation)
-        # key_data = bytes([0x00, 0x00, 0x00, 0x00])  # Dummy key
-        # send_key = bytes([0x27, level + 1]) + key_data
-        # self._send_uds_command(send_key, f"Security Send Key (27 {level+1:02X})")
+
     
     # ==================== Message Library Methods ====================
     
@@ -1722,9 +1735,9 @@ class MainWindow(QMainWindow):
             self._stop_periodic_timer(row)
             return
         
-        # Skip if busy (respect one-at-a-time constraint)
-        if self.is_sending_busy or self.send_queue:
-            logger.debug(f"Skipped periodic message (row {row+1}): send in progress")
+        # Skip if ANY operation is busy (respect one-at-a-time constraint)
+        if self.is_sending_busy or self.is_worker_busy or self.send_queue:
+            logger.debug(f"Skipped periodic message (row {row+1}): busy or queue not empty")
             return
         
         if row >= len(self.messages):
@@ -1894,6 +1907,9 @@ def run():
             window.save_config_to_file(config)
         except Exception:
             pass
+        
+        # Cleanup worker thread
+        window._cleanup_worker_thread()
         
         # Close log file if open
         window._close_log_file()

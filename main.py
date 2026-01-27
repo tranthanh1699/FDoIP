@@ -1,148 +1,333 @@
-# main.py
+#!/usr/bin/env python3
+"""
+FDoIP CLI Tool - Interactive DoIP Testing Interface
+"""
 import argparse
-import time
 import sys
-from fdoip.scanner import GatewayScanner
-from fdoip.client import DoIPClient
-from fdoip.exceptions import DoIPError
-from fdoip.protocol import VehicleAnnouncementMessage
+import logging
 
-def get_all_local_ips():
+from fdoip import (
+    DoIPSession, 
+    scan_devices, 
+    constants,
+    DiagnosticNackError,
+    RoutingActivationError,
+    DoIPProtocolError,
+    InvalidAddressError,
+)
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
+    datefmt='%H:%M:%S'
+)
+
+import socket
+
+def parse_hex(hex_string):
+    """Convert hex string to bytes."""
+    cleaned = hex_string.replace(" ", "").replace("0x", "").replace("0X", "")
     try:
-        # Get all IPs associated with hostname
-        host_name = socket.gethostname()
-        _, _, ip_list = socket.gethostbyname_ex(host_name)
-        # Filter out loopback
-        return [ip for ip in ip_list if not ip.startswith("127.")]
-    except Exception:
-        return []
+        return bytes.fromhex(cleaned)
+    except ValueError:
+        return None
 
-def cmd_scan(args):
-    ips_to_scan = []
-    if args.bind:
-        ips_to_scan = [args.bind]
-    else:
-        print("Auto-detecting network interfaces...")
-        ips_to_scan = get_all_local_ips()
-        if not ips_to_scan:
-            print("Warning: Could not detect local IPs. Scanning default interface only.")
-            ips_to_scan = [None] # Default
 
-    all_gateways = {}
-
-    for bind_ip in ips_to_scan:
-        source_desc = bind_ip if bind_ip else "Default Interface"
-        print(f"Scanning on interface {source_desc} (Broadcast: {args.broadcast})...")
-        try:
-            scanner = GatewayScanner(source_ip=bind_ip)
-            # Scan with short timeout per interface
-            gateways = scanner.scan(timeout=1.0, retries=1, broadcast_ip=args.broadcast)
-            
-            for ip, payload in gateways:
-                if ip not in all_gateways:
-                    all_gateways[ip] = payload
-        except Exception as e:
-            print(f"Skipping interface {source_desc}: {e}")
-
-    if not all_gateways:
-        print("\nNo gateways found.")
-        return []
+def print_devices(devices):
+    """Display scan results in table format."""
+    if not devices:
+        print("No devices found.")
+        return
     
-    print(f"\nFound {len(all_gateways)} gateway(s):")
-    results = []
-    for i, (ip, payload) in enumerate(all_gateways.items()):
-        msg = VehicleAnnouncementMessage(payload)
-        print(f"{i+1}. IP: {ip} | {msg}")
-        results.append((ip, payload))
-        
-    return results
-
-def cmd_test_uds(args):
-    target_ip = args.ip
-    bind_ip = args.bind
+    print(f"\nFound {len(devices)} device(s):\n")
+    print(f"{'#':<3} {'IP Address':<16} {'VIN':<18} {'Logical Addr':<14} {'EID':<14} {'GID'}")
+    print("-" * 90)
     
-    # Auto-detection logic
-    if not target_ip:
-        print("No IP provided, scanning for gateways on all interfaces...")
+    for i, (ip, info) in enumerate(devices, 1):
+        print(f"{i:<3} {ip:<16} {info['vin']:<18} 0x{info['logical_addr']:04X}{' '*10} "
+              f"{info['eid']:<14} {info['gid']}")
+    print()
+
+
+def get_input(prompt, default=None):
+    """Get user input with optional default."""
+    if default:
+        user_input = input(f"{prompt} [{default}]: ").strip()
+        return user_input if user_input else default
+    return input(f"{prompt}: ").strip()
+
+
+def get_hex_input(prompt, default):
+    """Get hex integer input from user."""
+    value = get_input(prompt, default)
+    try:
+        return int(value, 16)
+    except ValueError:
+        print(f"Invalid hex, using default: {default}")
+        return int(default, 16)
+
+
+def interactive_mode():
+    """Interactive CLI workflow: scan → select → connect → send UDS."""
+    print("=" * 60)
+    print("FDoIP - Interactive DoIP CLI")
+    print("=" * 60)
+    
+    session = None
+    
+    try:
+        # 1. Scan for devices
+        print("\n[1] Scanning for DoIP devices...")
+        devices = scan_devices()
+        print_devices(devices)
         
-        # Detect IPs
-        ips_to_scan = []
-        if bind_ip:
-            ips_to_scan = [bind_ip]
-        else:
-            try:
-                host_name = socket.gethostname()
-                _, _, ip_list = socket.gethostbyname_ex(host_name)
-                ips_to_scan = [ip for ip in ip_list if not ip.startswith("127.")]
-            except:
-                pass
-            if not ips_to_scan: ips_to_scan = [None]
-
-        found_gateways = []
-        for src_ip in ips_to_scan:
-             try:
-                 scanner = GatewayScanner(source_ip=src_ip)
-                 res = scanner.scan(timeout=0.5, retries=1, broadcast_ip=args.broadcast)
-                 if res:
-                     # Use the first one found and STOP, also save which bind_ip worked!
-                     found_gateways = res
-                     if not bind_ip and src_ip: 
-                         bind_ip = src_ip # Remember which interface found it
-                         print(f"Gateway found on interface {bind_ip}")
-                     break
-             except:
-                 pass
-
-        if not found_gateways:
-            print("Error: No gateways found to auto-connect.")
+        if not devices:
+            print("No devices found. Exiting.")
             return
         
-        target_ip = found_gateways[0][0]
-        msg = VehicleAnnouncementMessage(found_gateways[0][1])
-        print(f"Auto-connecting to first gateway: {target_ip} (VIN: {msg.vin.decode('ascii', 'ignore')})\n")
+        # 2. Select device
+        while True:
+            choice = get_input(f"\nSelect device (1-{len(devices)}) or 'q' to quit", "1")
+            
+            if choice.lower() in ['q', 'quit']:
+                print("Goodbye!")
+                return
+            
+            try:
+                index = int(choice) - 1
+                if 0 <= index < len(devices):
+                    break
+                print("Invalid selection.")
+            except ValueError:
+                print("Please enter a number or 'q'.")
+        
+        ip, info = devices[index]
+        print(f"\n[2] Selected: {ip} (VIN: {info['vin']})")
+        
+        # 3. Configure addresses
+        print("\n[3] DoIP Configuration:")
+        src_addr = get_hex_input("    Source address (hex)", "0x0E00")
+        tgt_addr = get_hex_input("    Target address (hex)", "0x1000")
+        
+        # 4. Connect
+        print(f"\n[4] Connecting to {ip}...")
+        
+        try:
+            session = DoIPSession(
+                host=ip,
+                source_address=src_addr,
+                target_address=tgt_addr
+            )
+        except Exception as e:
+            print(f"    ✗ Configuration error: {e}")
+            return
+        
+        try:
+            session.connect()
+            print("    ✓ TCP connected")
+        except ConnectionError as e:
+            print(f"    ✗ Connection failed: {e}")
+            return
+        
+        try:
+            if not session.activate_routing():
+                print("    ✗ Routing activation failed")
+                session.disconnect()
+                return
+            print("    ✓ Routing activated")
+        except Exception as e:
+            print(f"    ✗ Routing activation error: {e}")
+            session.disconnect()
+            return
+        print(f"    Source: 0x{src_addr:04X}, Target: 0x{tgt_addr:04X}")
+        
+        # 5. UDS command loop
+        print("\n[5] UDS Command Mode (type 'q' to quit, 'd' to disconnect)")
+        print("=" * 60)
+        
+        while session.is_connected():
+            uds_hex = get_input("\nUDS command (hex)", "22F190")
+            
+            if uds_hex.lower() in ['q', 'quit']:
+                break
+            
+            if uds_hex.lower() in ['d', 'disconnect']:
+                print("Disconnecting...")
+                session.deactivate_routing()
+                session.disconnect()
+                print("✓ Disconnected")
+                break
+            
+            uds_bytes = parse_hex(uds_hex)
+            if not uds_bytes:
+                print("Invalid hex format")
+                continue
+            
+            print(f"→ Sending: {uds_bytes.hex().upper()}")
+            
+            try:
+                session.send_diagnostic(uds_bytes)
+                response = session.recv_diagnostic_response()
+                
+                if response:
+                    src, tgt, data = response
+                    print(f"✓ Response: {data.hex().upper()}")
+                    print(f"  From: 0x{src:04X} → To: 0x{tgt:04X}")
+                    
+                    # Parse response type
+                    if data[0] == 0x7F and len(data) >= 3:
+                        print(f"  ✗ Negative Response (NRC: 0x{data[2]:02X})")
+                    else:
+                        print(f"  ✓ Positive Response (Service: 0x{data[0]:02X})")
+                else:
+                    print("✗ Timeout - no response")
+            
+            except DiagnosticNackError as e:
+                # ECU rejected the diagnostic message at DoIP level
+                print(f"✗ DoIP NACK: {e}")
+                print(f"  NACK Code: 0x{e.nack_code:02X}")
+                print(f"  Source: 0x{e.src_addr:04X}, Target: 0x{e.tgt_addr:04X}")
+                print("  Hint: Check target address or network configuration")
+                # Continue loop - don't disconnect
+                continue
+            
+            except RoutingActivationError as e:
+                # Routing deactivated unexpectedly
+                print(f"✗ Routing Error: {e}")
+                print(f"  Response Code: 0x{e.response_code:02X}")
+                print("  Try reconnecting...")
+                break
+            
+            except DoIPProtocolError as e:
+                # Other DoIP protocol errors (Generic NACK, etc.)
+                print(f"✗ DoIP Protocol Error: {e}")
+                if e.nack_code:
+                    print(f"  NACK Code: 0x{e.nack_code:02X}")
+                print("  Continuing...")
+                continue
+            
+            except (ConnectionError, OSError) as e:
+                print(f"✗ Connection Error: {e}")
+                print("  Connection lost - exiting command loop")
+                break
+            
+            except KeyboardInterrupt:
+                print("\n✗ Interrupted by user")
+                break
+            
+            except Exception as e:
+                # Catch-all for unexpected errors
+                print(f"✗ Unexpected error: {e}")
+                print(f"  Type: {type(e).__name__}")
+                print("  Continuing...")
+                continue
+        
+        # Cleanup
+        if session and session.is_connected():
+            session.disconnect()
+            print("\n✓ Disconnected")
+        
+        print("\nGoodbye!")
+    
+    except KeyboardInterrupt:
+        print("\n\nInterrupted by user")
+        if session and session.is_connected():
+            session.disconnect()
 
-    client = DoIPClient(source_address=int(args.source, 0), source_ip=bind_ip)
+
+def scan_mode(args):
+    """Scan mode: find DoIP devices on network."""
+    print("Scanning for DoIP devices...")
+    devices = scan_devices(timeout=args.timeout, broadcast_ip=args.broadcast)
+    print_devices(devices)
+
+
+def connect_mode(args):
+    """Connect mode: send single UDS command."""
+    if not args.uds:
+        print("Error: --uds parameter required")
+        return
+    
+    uds_bytes = parse_hex(args.uds)
+    if not uds_bytes:
+        print("Error: Invalid UDS hex format")
+        return
+    
+    print(f"Connecting to {args.host}:{args.port}...")
+    
     try:
-        client.connect(target_ip)
-        client.request_activation()
+        session = DoIPSession(
+            host=args.host,
+            port=args.port,
+            source_address=args.source,
+            target_address=args.target,
+            timeout=args.timeout
+        )
         
-        uds_data = bytes.fromhex(args.data)
-        client.send_diagnostic(int(args.target, 0), uds_data)
+        session.connect()
+        session.activate_routing()
         
-        print("Waiting for response...")
-        resp = client.wait_for_diagnostic_response()
-        print(f"Received UDS Response: {resp.hex().upper()}")
+        print(f"✓ Connected (src: 0x{args.source:04X}, tgt: 0x{args.target:04X})")
+        print(f"→ Sending: {uds_bytes.hex().upper()}")
         
-    except Exception as e:
-        print(f"Error: {e}")
-    finally:
-        client.disconnect()
+        session.send_diagnostic(uds_bytes)
+        response = session.recv_diagnostic_response()
+        
+        if response:
+            src, tgt, data = response
+            print(f"✓ Response: {data.hex().upper()}")
+        else:
+            print("✗ Timeout")
+        
+        session.disconnect()
+    
+    except (ConnectionError, OSError) as e:
+        print(f"✗ Error: {e}")
+
 
 def main():
-    parser = argparse.ArgumentParser(description="FDoIP - DoIP Testing Tool")
-    parser.add_argument("--bind", help="Local IP address to bind to (for multi-NIC)", default=None)
-    parser.add_argument("--broadcast", help="Broadcast IP address", default="255.255.255.255")
+    """Main entry point."""
+    parser = argparse.ArgumentParser(
+        description="FDoIP - DoIP over Ethernet CLI Tool",
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     
-    subparsers = parser.add_subparsers(dest="command", help="Command to run")
+    subparsers = parser.add_subparsers(dest="command")
     
-    # Scan Command
-    subparsers.add_parser("scan", help="Scan for gateways")
+    # Interactive mode (default)
+    subparsers.add_parser("interactive", help="Interactive mode (scan → connect → UDS loop)")
     
-    # Test UDS Command
-    test_parser = subparsers.add_parser("test_uds", help="Send UDS data to a target")
-    test_parser.add_argument("--ip", help="Gateway IP Address (Optional, will scan if omitted)")
-    test_parser.add_argument("--source", default="0x0E00", help="Source Address (Hex), default 0x0E00")
-    test_parser.add_argument("--target", default="0x1000", help="Target Address (Hex), default 0x1000")
-    test_parser.add_argument("--data", required=True, help="UDS Data in Hex (e.g., 22F190)")
+    # Scan mode
+    scan_parser = subparsers.add_parser("scan", help="Scan for DoIP devices")
+    scan_parser.add_argument("--broadcast", default=constants.DEFAULT_BROADCAST_ADDRESS,
+                           help="Broadcast IP address")
+    scan_parser.add_argument("--timeout", type=float, default=constants.DEFAULT_SCAN_TIMEOUT,
+                           help="Scan timeout (seconds)")
+    
+    # Connect mode
+    connect_parser = subparsers.add_parser("connect", help="Connect and send single UDS command")
+    connect_parser.add_argument("host", help="Target IP address")
+    connect_parser.add_argument("--port", type=int, default=constants.DOIP_TCP_PORT,
+                              help="DoIP TCP port")
+    connect_parser.add_argument("--source", type=lambda x: int(x, 16), default=0x0E00,
+                              help="Source address (hex)")
+    connect_parser.add_argument("--target", type=lambda x: int(x, 16), default=0x1000,
+                              help="Target address (hex)")
+    connect_parser.add_argument("--uds", help="UDS payload (hex, e.g., 22F190)")
+    connect_parser.add_argument("--timeout", type=float, default=constants.DEFAULT_TCP_TIMEOUT,
+                              help="Socket timeout (seconds)")
     
     args = parser.parse_args()
     
+    # Route to appropriate mode
     if args.command == "scan":
-        cmd_scan(args)
-    elif args.command == "test_uds":
-        cmd_test_uds(args)
+        scan_mode(args)
+    elif args.command == "connect":
+        connect_mode(args)
     else:
-        parser.print_help()
+        interactive_mode()
+
 
 if __name__ == "__main__":
     main()

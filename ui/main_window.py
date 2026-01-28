@@ -401,15 +401,33 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log_message(f"Failed to load config: {e}", "ERROR")
     
-    def _save_device_config(self, device_key: str, config: uiData_Config):
+    def _save_device_config(self, device_key: str = None, config: uiData_Config = None):
         """
         Save device-specific configuration.
         
         Args:
-            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
-            config: Configuration to save
+            device_key: Unique device identifier (e.g., "192.168.1.10_1234"). 
+                       If None, uses currently selected device.
+            config: Configuration to save. If None, gets current config from UI.
         """
         try:
+            # Auto-detect device_key if not provided
+            if device_key is None:
+                device_name = self.ui.comboBox_interface.currentText()
+                if device_name == "-- Select Device --" or device_name not in self.scanned_devices:
+                    logger.debug("Skip save: no valid device selected")
+                    return
+                device = self.scanned_devices[device_name]
+                device_key = f"{device['ip']}_{device['logical_address']:04X}"
+            
+            # Auto-get config if not provided
+            if config is None:
+                try:
+                    config = self.get_config()
+                except ValueError as e:
+                    logger.debug(f"Skip save: invalid config - {e}")
+                    return
+            
             # Load existing device configs
             device_configs = {}
             

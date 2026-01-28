@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional, List
 from collections import deque
-from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog, QTableWidgetItem, QDialog, QCheckBox
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog, QTableWidgetItem, QDialog, QSpinBox, QCheckBox
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread
 from PyQt6.QtGui import QTextCursor, QColor
 
@@ -1692,7 +1692,7 @@ class MainWindow(QMainWindow):
         self._stop_periodic_timer(row)
         
         # Get period from spinbox
-        spin_period = self.ui.tableWidget_messages.cellWidget(row, 4)
+        spin_period = self.ui.tableWidget_messages.cellWidget(row, 5)
         if not spin_period:
             return
         

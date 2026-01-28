@@ -61,6 +61,7 @@ class MainWindow(QMainWindow):
         self.is_connected = False
         self.doip_session: Optional[DoIPSession] = None
         self.worker_thread: Optional[WorkerThread] = None
+        self.is_worker_busy = False  # Flag to track if worker thread is busy
         self.scanned_devices: Dict[str, dict] = {}  # Store scan results: {display_name: device_info}
         
         # Keep session timer
@@ -83,6 +84,19 @@ class MainWindow(QMainWindow):
         self.log_file_handle = None
         self._ensure_log_directory()
         
+        # Log level filters (all enabled by default)
+        self.log_filters = {
+            "INFO": True,
+            "SEND": True,
+            "RECV": True,
+            "ERROR": True,
+            "WARNING": True
+        }
+        
+        # Store all log entries for filtering (pre-formatted HTML for performance)
+        self.all_log_entries = []  # List of (msg_type, html_string) tuples
+        self.max_log_entries = 10000  # Limit to prevent memory issues
+        
         # Initialize UI components
         self._init_ui()
         
@@ -100,6 +114,62 @@ class MainWindow(QMainWindow):
         # Default values now set in .ui file
         # Setup message table columns (one-time setup)
         self._setup_message_table_columns()
+        
+        # Add log filter checkboxes
+        self._setup_log_filters()
+    
+    def _setup_log_filters(self):
+        """Setup log level filter checkboxes."""
+        from PyQt6.QtWidgets import QLabel, QCheckBox
+        
+        # Insert filter controls before auto-save checkbox
+        layout = self.ui.horizontalLayout_log_save
+        
+        # Add label
+        label = QLabel("Show:")
+        layout.insertWidget(0, label)
+        
+        # Create checkboxes for each log level
+        log_levels = ["INFO", "SEND", "RECV", "ERROR", "WARNING"]
+        for level in log_levels:
+            chk = QCheckBox(level)
+            chk.setChecked(True)  # Default: all enabled
+            chk.toggled.connect(lambda checked, lv=level: self._on_log_filter_toggled(lv, checked))
+            layout.insertWidget(layout.count() - 4, chk)  # Insert before auto-save checkbox
+            setattr(self, f"checkBox_log_{level.lower()}", chk)  # Store reference
+        
+        # Add spacer
+        from PyQt6.QtWidgets import QSpacerItem, QSizePolicy
+        spacer = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        layout.insertItem(layout.count() - 4, spacer)
+    
+    def _on_log_filter_toggled(self, level: str, checked: bool):
+        """Handle log filter checkbox toggle."""
+        self.log_filters[level] = checked
+        logger.debug(f"Log filter {level}: {'enabled' if checked else 'disabled'}")
+        # Rebuild log display with new filter
+        self._rebuild_log_display()
+    
+    def _rebuild_log_display(self):
+        """Rebuild log display based on current filters."""
+        # Disable updates during rebuild to prevent flickering
+        self.ui.textEdit_log.setUpdatesEnabled(False)
+        
+        # Build filtered HTML in one go (much faster than individual insertions)
+        filtered_html = []
+        for msg_type, html_entry in self.all_log_entries:
+            if self.log_filters.get(msg_type, True):
+                filtered_html.append(html_entry)
+        
+        # Set all HTML at once
+        self.ui.textEdit_log.setHtml(''.join(filtered_html))
+        
+        # Re-enable updates
+        self.ui.textEdit_log.setUpdatesEnabled(True)
+        
+        # Scroll to bottom
+        scrollbar = self.ui.textEdit_log.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
     
     def _setup_message_table_columns(self):
         """Setup message table column widths and resize modes (one-time setup)."""
@@ -492,6 +562,7 @@ class MainWindow(QMainWindow):
     def on_clear_clicked(self):
         """Handle clear button click."""
         self.ui.textEdit_log.clear()
+        self.all_log_entries.clear()  # Clear stored entries too
         self.log_message("Log cleared.", "INFO")
         
     def on_save_log(self):
@@ -712,19 +783,30 @@ class MainWindow(QMainWindow):
         }
         
         color = color_map.get(msg_type, "#000000")
+        formatted_message = f'<span style="color: {color};">[{timestamp}] [{msg_type}] {message}</span><br>'
         
-        # Format message with HTML
-        formatted_message = f'<span style="color: {color};">[{timestamp}] [{msg_type}] {message}</span>'
+        # Store log entry (pre-formatted HTML for fast filtering)
+        self.all_log_entries.append((msg_type, formatted_message))
         
-        # Append to log
-        cursor = self.ui.textEdit_log.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        self.ui.textEdit_log.setTextCursor(cursor)
-        self.ui.textEdit_log.insertHtml(formatted_message + "<br>")
+        # Limit log entries to prevent memory issues (circular buffer)
+        if len(self.all_log_entries) > self.max_log_entries:
+            self.all_log_entries.pop(0)
+            # If we hit the limit, rebuild display to remove old entries
+            if len(self.all_log_entries) == self.max_log_entries:
+                self._rebuild_log_display()
+                return  # Already displayed via rebuild
         
-        # Scroll to bottom
-        scrollbar = self.ui.textEdit_log.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        # Check if this log level should be displayed
+        if self.log_filters.get(msg_type, True):
+            # Append to log
+            cursor = self.ui.textEdit_log.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.ui.textEdit_log.setTextCursor(cursor)
+            self.ui.textEdit_log.insertHtml(formatted_message)
+            
+            # Scroll to bottom
+            scrollbar = self.ui.textEdit_log.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
         
         # Write to file if auto-save is enabled
         if self.ui.checkBox_auto_save_log.isChecked() and self.log_file_handle:

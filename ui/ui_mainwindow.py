@@ -245,6 +245,7 @@ class Ui_MainWindow(object):
         self.label_log_path.setObjectName("label_log_path")
         self.horizontalLayout_log_save.addWidget(self.label_log_path)
         self.lineEdit_log_path = QtWidgets.QLineEdit(parent=self.groupBox_log)
+        self.lineEdit_log_path.setMinimumSize(QtCore.QSize(200, 0))
         self.lineEdit_log_path.setReadOnly(True)
         self.lineEdit_log_path.setObjectName("lineEdit_log_path")
         self.horizontalLayout_log_save.addWidget(self.lineEdit_log_path)

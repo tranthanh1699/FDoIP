@@ -508,9 +508,9 @@
            <pointsize>9</pointsize>
           </font>
          </property>
-         <property name="readOnly">
+         <!-- <property name="readOnly">
           <bool>true</bool>
-         </property>
+         </property> -->
         </widget>
        </item>
        <item>

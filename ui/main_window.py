@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Optional, List
 from collections import deque
-from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog, QTableWidgetItem, QDialog, QSpinBox, QCheckBox
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox, QFileDialog, QTableWidgetItem, QDialog, QSpinBox, QCheckBox, QPushButton
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread
 from PyQt6.QtGui import QTextCursor, QColor
 
@@ -1352,14 +1352,67 @@ class MainWindow(QMainWindow):
             # Add to messages list
             self.messages.append(data)
             
-            # Add to table (only name and message)
+            # Add to table with all 6 columns
             row = self.ui.tableWidget_messages.rowCount()
             self.ui.tableWidget_messages.insertRow(row)
             
-            self.ui.tableWidget_messages.setItem(row, 0, QTableWidgetItem(data["name"]))
-            self.ui.tableWidget_messages.setItem(row, 1, QTableWidgetItem(data["message"]))
+            # Column 0: Send button
+            btn_send = QPushButton("►")
+            btn_send.setMaximumWidth(40)
+            btn_send.setMaximumHeight(25)
+            btn_send.setStyleSheet("QPushButton { background-color: #2196F3; color: white; font-weight: bold; font-size: 10px; padding: 2px; }")
+            btn_send.clicked.connect(lambda checked, r=row: self._send_message_from_row(r))
+            self.ui.tableWidget_messages.setCellWidget(row, 0, btn_send)
             
-            self.ui.tableWidget_messages.resizeColumnsToContents()
+            # Column 1: Sequence selection checkbox
+            from PyQt6.QtWidgets import QWidget, QHBoxLayout
+            chk_widget = QWidget()
+            chk_layout = QHBoxLayout(chk_widget)
+            chk_sequence = QCheckBox()
+            chk_sequence.setChecked(False)
+            chk_layout.addWidget(chk_sequence)
+            chk_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chk_layout.setContentsMargins(0, 0, 0, 0)
+            self.ui.tableWidget_messages.setCellWidget(row, 1, chk_widget)
+            
+            # Column 2: Message (hex) - editable
+            item_msg = QTableWidgetItem(data.get("message", ""))
+            item_msg.setFlags(item_msg.flags() | Qt.ItemFlag.ItemIsEditable)
+            self.ui.tableWidget_messages.setItem(row, 2, item_msg)
+            
+            # Column 3: Name (optional) - editable
+            item_name = QTableWidgetItem(data.get("name", ""))
+            item_name.setFlags(item_name.flags() | Qt.ItemFlag.ItemIsEditable)
+            self.ui.tableWidget_messages.setItem(row, 3, item_name)
+            
+            # Column 4: Periodic checkbox
+            chk_periodic_widget = QWidget()
+            chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
+            chk_periodic = QCheckBox()
+            periodic = data.get("periodic", False)
+            chk_periodic.setChecked(periodic)
+            chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
+            chk_periodic_layout.addWidget(chk_periodic)
+            chk_periodic_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chk_periodic_layout.setContentsMargins(0, 0, 0, 0)
+            self.ui.tableWidget_messages.setCellWidget(row, 4, chk_periodic_widget)
+            
+            # Column 5: Period spinbox
+            spin_period = QSpinBox()
+            spin_period.setRange(50, 10000)
+            spin_period.setSingleStep(PERIODIC_SEND_STEP_MS)
+            spin_period.setValue(data.get("period_ms", 200))
+            spin_period.setSuffix(" ms")
+            spin_period.setEnabled(periodic)
+            spin_period.valueChanged.connect(lambda value, s=spin_period: self._round_spinbox_value(s, value))
+            self.ui.tableWidget_messages.setCellWidget(row, 5, spin_period)
+            
+            # Start periodic timer if needed
+            if periodic:
+                self._start_periodic_timer(row)
+            
+            # Resize columns
+            self._resize_message_table_columns()
             
             # Save to file
             self.save_messages()
@@ -1505,6 +1558,7 @@ class MainWindow(QMainWindow):
     def _send_message_from_row(self, row):
         """
         Send UDS message from a table row.
+        If message is marked as periodic, start the periodic timer.
         
         Args:
             row: Row index in message table
@@ -1530,6 +1584,16 @@ class MainWindow(QMainWindow):
             
             # Queue and send
             self._queue_and_send_uds(uds_message.uds_message, f"'{message_name}'")
+            
+            # Check if message is periodic, start timer if needed
+            chk_periodic_widget = self.ui.tableWidget_messages.cellWidget(row, 4)
+            if chk_periodic_widget:
+                chk_periodic = chk_periodic_widget.findChild(QCheckBox)
+                if chk_periodic and chk_periodic.isChecked():
+                    # Only start timer if not already running
+                    if row not in self.periodic_timers:
+                        self._start_periodic_timer(row)
+                        self.log_message(f"Started periodic sending for '{message_name}'", "INFO")
             
         except ValueError as e:
             self.log_error(f"Invalid hex in '{message_name}': {e}")

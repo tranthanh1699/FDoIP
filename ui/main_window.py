@@ -1068,7 +1068,7 @@ class MainWindow(QMainWindow):
             if not self.is_sending_busy and not self.is_worker_busy:
                 try:
                     # Send without waiting for response (background)
-                    self.doip_session.send_uds(bytes([0x3E, 0x00]))
+                    self._send_uds_command(bytes([0x3E, 0x80]), "Auto Tester Present (3E 80)")
                     self.log_message("Auto Tester Present (3E 00) sent", "INFO")
                 except Exception as e:
                     self.log_warning(f"Auto Tester Present failed: {e}")

@@ -135,9 +135,6 @@ class MainWindow(QMainWindow):
         # Disable diagnostic operation buttons initially (until connected)
         self._set_diagnostic_buttons_enabled(False)
         
-        # Initialize log file path with timestamp
-        self._init_log_file_path()
-        
         # Add status
         self.statusBar().showMessage("Ready")
 
@@ -1822,7 +1819,7 @@ def run():
         window._cleanup_worker_thread()
         
         # Close log file if open
-        window._close_log_file()
+        window.log_manager.close_log_file()
         
         event.accept()
     window.closeEvent = on_close_event

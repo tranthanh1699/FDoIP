@@ -106,9 +106,6 @@ class MainWindow(QMainWindow):
         # Connect signals
         self._connect_signals()
 
-        # Load config from file if exists
-        self.load_config_from_file()
-        
         # Load message library
         self.load_messages()
         
@@ -372,26 +369,15 @@ class MainWindow(QMainWindow):
         device = self.scanned_devices[device_name]
         device_key = f"{device['ip']}_{device['logical_addr']:04X}"
         
-        # Always prioritize scanned device info (target side)
-        self.ui.lineEdit_target_ip.setText(device['ip'])
-        self.ui.lineEdit_target_port.setText(str(device['port']))
-        # Show gateway address from scan, but allow user to edit for actual MCU address
-        self.ui.lineEdit_target_addr.setText(f"0x{device['logical_addr']:04X}")
-        
-        # Set MAC address from scan result
-        if device.get('mac_address'):
-            self.ui.lineEdit_mac.setText(device['mac_address'])
-        
-        # Set source IP from scan if available
-        if device.get('source_ip'):
-            self.ui.lineEdit_source_ip.setText(device['source_ip'])
-        
-        # Load saved config only for source fields (user-configured)
+        # Load saved config first (user-configured values take priority)
         saved_config = self._load_device_config(device_key)
+        
         if saved_config:
-            # Load source configuration from saved config
-            self.ui.lineEdit_source_ip.setText(saved_config.get('source_ip', ''))
+            # Prioritize saved config for ALL fields (user has connected before)
+            self.ui.lineEdit_source_ip.setText(saved_config.get('source_ip', device.get('source_ip', '')))
             self.ui.lineEdit_source_port.setText(str(saved_config.get('source_port', 13400)))
+            self.ui.lineEdit_target_ip.setText(saved_config.get('target_ip', device['ip']))
+            self.ui.lineEdit_target_port.setText(str(saved_config.get('target_port', device['port'])))
             
             # Handle source_addr (can be int or string)
             source_addr = saved_config.get('source_addr', 0x0E80)
@@ -400,11 +386,32 @@ class MainWindow(QMainWindow):
             else:
                 self.ui.lineEdit_source_addr.setText(str(source_addr))
             
-            self.log_message(f"Loaded saved source config for device: {device['vin']}", "INFO")
+            # Handle target_addr - PRIORITIZE user config over scanned gateway address
+            target_addr = saved_config.get('target_addr', device['logical_addr'])
+            if isinstance(target_addr, int):
+                self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
+            else:
+                self.ui.lineEdit_target_addr.setText(str(target_addr))
+            
+            # MAC address from saved config or scanned
+            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', device.get('mac_address', '')))
+            
+            self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
         else:
-            # Set default source values
-            if not self.ui.lineEdit_source_ip.text().strip():
-                self.ui.lineEdit_source_ip.setText('')  # Let user set this
+            # First time selecting this device - use scanned info
+            self.ui.lineEdit_target_ip.setText(device['ip'])
+            self.ui.lineEdit_target_port.setText(str(device['port']))
+            self.ui.lineEdit_target_addr.setText(f"0x{device['logical_addr']:04X}")
+            
+            # Set MAC address from scan result
+            if device.get('mac_address'):
+                self.ui.lineEdit_mac.setText(device['mac_address'])
+            
+            # Set source IP from scan if available
+            if device.get('source_ip'):
+                self.ui.lineEdit_source_ip.setText(device['source_ip'])
+            
+            # Set default source values if empty
             if not self.ui.lineEdit_source_port.text().strip():
                 self.ui.lineEdit_source_port.setText('13400')
             if not self.ui.lineEdit_source_addr.text().strip():
@@ -427,9 +434,6 @@ class MainWindow(QMainWindow):
                 self.ui.pushButton_connect.setEnabled(False)
                 self.log_message(f"Connecting to {config.target_ip}:{config.target_port}...", "INFO")
                 
-                # Save config (general)
-                self.save_config_to_file(config)
-                
                 # Save device-specific config
                 device_name = self.ui.comboBox_interface.currentText()
                 if device_name != "-- Select Device --" and device_name in self.scanned_devices:
@@ -445,48 +449,6 @@ class MainWindow(QMainWindow):
             except ValueError as e:
                 self.log_error(f"Configuration error: {e}")
                 self.ui.pushButton_connect.setEnabled(True)
-
-    def save_config_to_file(self, config: uiData_Config):
-        """
-        Save config to a JSON file in user's home directory.
-        """
-        try:
-            # Convert dataclass to dict if needed
-            if hasattr(config, "__dict__"):
-                config_dict = config.__dict__
-            else:
-                config_dict = dict(config)
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(config_dict, f, indent=2)
-            self.log_message(f"Config saved to {CONFIG_FILE}", "INFO")
-        except Exception as e:
-            self.log_message(f"Failed to save config: {e}", "ERROR")
-
-    def load_config_from_file(self):
-        """
-        Load config from JSON file if exists and set UI fields.
-        """
-        if not os.path.exists(CONFIG_FILE):
-            return
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                config = json.load(f)
-            # Set UI fields if present in config
-            self.ui.lineEdit_source_ip.setText(config.get("source_ip", ""))
-            self.ui.lineEdit_source_port.setText(str(config.get("source_port", "13400")))
-            self.ui.lineEdit_target_ip.setText(config.get("target_ip", ""))
-            self.ui.lineEdit_target_port.setText(str(config.get("target_port", "13400")))
-            self.ui.lineEdit_source_addr.setText(hex(config.get("source_addr", 0x0E80)))
-            self.ui.lineEdit_target_addr.setText(hex(config.get("target_addr", 0x1234)))
-            self.ui.lineEdit_mac.setText(config.get("mac_address", ""))
-            # Set interface if present
-            interface = config.get("interface", None)
-            if interface:
-                idx = self.ui.comboBox_interface.findText(interface)
-                if idx >= 0:
-                    self.ui.comboBox_interface.setCurrentIndex(idx)
-        except Exception as e:
-            self.log_message(f"Failed to load config: {e}", "ERROR")
     
     def _save_device_config(self, device_key: str = None, config: uiData_Config = None):
         """

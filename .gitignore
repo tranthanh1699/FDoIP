@@ -30,3 +30,6 @@ Thumbs.db
 
 # Seca tool folder. Currently not uploaded for security reasons.
 seca_tool/
+
+# Github Copilot instructions file
+.github/

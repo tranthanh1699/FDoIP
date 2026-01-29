@@ -356,6 +356,10 @@ class MainWindow(QMainWindow):
             # Add to combobox
             self.ui.comboBox_interface.addItem(display_name)
             
+            # Save scanned device info to config immediately
+            device_key = f"{ip}_{logical_addr:04X}"
+            self._save_scanned_device_config(device_key, self.scanned_devices[display_name])
+            
             # Log device info
             self.log_message(f"  └─ {ip}: VIN={vin}, LogAddr=0x{logical_addr:04X}", "INFO")
     
@@ -367,45 +371,36 @@ class MainWindow(QMainWindow):
         device = self.scanned_devices[device_name]
         device_key = f"{device['ip']}_{device['logical_address']:04X}"
         
-        # Try to load saved config for this device
-        saved_config = self._load_device_config(device_key)
+        # Always prioritize scanned device info (target side)
+        self.ui.lineEdit_target_ip.setText(device['ip'])
+        self.ui.lineEdit_target_port.setText(str(device['port']))
+        self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
         
+        # Set MAC address from scan result
+        if device.get('mac_address'):
+            self.ui.lineEdit_mac.setText(device['mac_address'])
+        
+        # Load saved config only for source fields (user-configured)
+        saved_config = self._load_device_config(device_key)
         if saved_config:
-            # Load saved configuration for this device
+            # Load source configuration from saved config
             self.ui.lineEdit_source_ip.setText(saved_config.get('source_ip', ''))
             self.ui.lineEdit_source_port.setText(str(saved_config.get('source_port', 13400)))
-            self.ui.lineEdit_target_ip.setText(saved_config.get('target_ip', device['ip']))
-            self.ui.lineEdit_target_port.setText(str(saved_config.get('target_port', device['port'])))
             
-            # Handle source_addr and target_addr (can be int or string)
+            # Handle source_addr (can be int or string)
             source_addr = saved_config.get('source_addr', 0x0E80)
             if isinstance(source_addr, int):
                 self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
             else:
                 self.ui.lineEdit_source_addr.setText(str(source_addr))
             
-            target_addr = saved_config.get('target_addr', device['logical_address'])
-            if isinstance(target_addr, int):
-                self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
-            else:
-                self.ui.lineEdit_target_addr.setText(str(target_addr))
-            
-            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', device.get('mac_address', '')))
-            self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
+            self.log_message(f"Loaded saved source config for device: {device['vin']}", "INFO")
         else:
-            # Auto-fill with default connection info from scan
-            self.ui.lineEdit_target_ip.setText(device['ip'])
-            self.ui.lineEdit_target_port.setText(str(device['port']))
-            self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
-            # Set MAC address from scan result
-            if device.get('mac_address'):
-                self.ui.lineEdit_mac.setText(device['mac_address'])
-            # Keep source IP and source port from current values or defaults
+            # Set default source values
             if not self.ui.lineEdit_source_ip.text().strip():
                 self.ui.lineEdit_source_ip.setText('')  # Let user set this
             if not self.ui.lineEdit_source_port.text().strip():
                 self.ui.lineEdit_source_port.setText('13400')
-            # Source address defaults
             if not self.ui.lineEdit_source_addr.text().strip():
                 self.ui.lineEdit_source_addr.setText('0x0E80')
         
@@ -536,6 +531,49 @@ class MainWindow(QMainWindow):
             logger.debug(f"Device config saved for {device_key}")
         except Exception as e:
             logger.error(f"Failed to save device config: {e}")
+    
+    def _save_scanned_device_config(self, device_key: str, device_info: dict):
+        """
+        Save scanned device information to config file.
+        This preserves target-side info (IP, port, MAC, etc.) from network scan.
+        
+        Args:
+            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
+            device_info: Device information from scan
+        """
+        try:
+            # Load existing device configs
+            device_configs = {}
+            if os.path.exists(DEVICES_CONFIG_FILE):
+                with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
+                    device_configs = json.load(f)
+            
+            # Get existing config for this device (if any)
+            existing_config = device_configs.get(device_key, {})
+            
+            # Update with scanned device info (target side), preserve source side
+            scanned_config = {
+                'interface'    : self.ui.comboBox_interface.currentText() if existing_config.get('interface') else '',
+                'source_ip'    : existing_config.get('source_ip', ''),
+                'source_port'  : existing_config.get('source_port', 13400),
+                'source_addr'  : existing_config.get('source_addr', 0x0E80),
+                'target_ip'    : device_info['ip'],
+                'target_port'  : device_info['port'],
+                'target_addr'  : device_info['logical_address'],
+                'mac_address'  : device_info.get('mac_address', ''),
+                'vin'          : device_info.get('vin', ''),
+                'gid'          : device_info.get('gid', '')
+            }
+            
+            device_configs[device_key] = scanned_config
+            
+            # Write back to file
+            with open(DEVICES_CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(device_configs, f, indent=2)
+            
+            logger.debug(f"Scanned device config saved for {device_key}")
+        except Exception as e:
+            logger.error(f"Failed to save scanned device config: {e}")
     
     def _load_device_config(self, device_key: str) -> Optional[dict]:
         """

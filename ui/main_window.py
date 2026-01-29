@@ -103,11 +103,17 @@ class MainWindow(QMainWindow):
         # Initialize UI components
         self._init_ui()
         
+        # Set auto-scroll checkbox initial state
+        self.ui.checkBox_auto_scroll_log.setChecked(True)
+        
         # Connect signals
         self._connect_signals()
 
         # Load message library
         self.load_messages()
+        
+        # Load last connection config if exists
+        self._load_last_connection()
         
     def _init_ui(self):
         """Initialize UI components."""
@@ -384,51 +390,22 @@ class MainWindow(QMainWindow):
         saved_config = self._load_device_config(device_key)
         
         if saved_config:
-            # Prioritize saved config for ALL fields (user has connected before)
-            self.ui.lineEdit_source_ip.setText(saved_config.get('source_ip', device.get('source_ip', '')))
-            self.ui.lineEdit_source_port.setText(str(saved_config.get('source_port', 13400)))
-            self.ui.lineEdit_target_ip.setText(saved_config.get('target_ip', device['ip']))
-            self.ui.lineEdit_target_port.setText(str(saved_config.get('target_port', device['port'])))
-            
-            # Handle source_addr (can be int or string)
-            source_addr = saved_config.get('source_addr', 0x0E80)
-            if isinstance(source_addr, int):
-                self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
-            else:
-                self.ui.lineEdit_source_addr.setText(str(source_addr))
-            
-            # Handle target_addr - PRIORITIZE user config over scanned gateway address
-            target_addr = saved_config.get('target_addr', device['logical_addr'])
-            if isinstance(target_addr, int):
-                self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
-            else:
-                self.ui.lineEdit_target_addr.setText(str(target_addr))
-            
-            # MAC address from saved config or scanned
-            self.ui.lineEdit_mac.setText(self._format_mac_address(saved_config.get('mac_address', device.get('mac_address', ''))))
-            
+            # User has connected before - use saved config
+            self._populate_ui_from_config(saved_config)
             self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
         else:
-            # First time selecting this device - use scanned info
-            self.ui.lineEdit_target_ip.setText(device['ip'])
-            self.ui.lineEdit_target_port.setText(str(device['port']))
-            self.ui.lineEdit_target_addr.setText(f"0x{device['logical_addr']:04X}")
-            
-            # Set MAC address from scan result
-            if device.get('mac_address'):
-                self.ui.lineEdit_mac.setText(self._format_mac_address(device['mac_address']))
-            
-            # Set source IP from scan if available
-            if device.get('source_ip'):
-                self.ui.lineEdit_source_ip.setText(device['source_ip'])
-            
-            # Set default source values if empty
-            if not self.ui.lineEdit_source_port.text().strip():
-                self.ui.lineEdit_source_port.setText('13400')
-            if not self.ui.lineEdit_source_addr.text().strip():
-                self.ui.lineEdit_source_addr.setText('0x0E80')
+            # First time - use scanned info + defaults
+            config = {
+                'source_ip': device.get('source_ip', ''),
+                'source_port': 13400,
+                'source_addr': 0x0E80,
+                'target_ip': device['ip'],
+                'target_port': device['port'],
+                'target_addr': device['logical_addr'],
+                'mac_address': device.get('mac_address', '')
+            }
+            self._populate_ui_from_config(config)
         
-        # Fields remain editable (only lock when connected)
         self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")
         
     def on_connect_clicked(self):
@@ -577,7 +554,50 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.error(f"Failed to load device config: {e}")
             return None
-                
+    
+    def _populate_ui_from_config(self, config: dict):
+        """Populate UI fields from config dict (reusable helper)."""
+        self.ui.lineEdit_source_ip.setText(config.get('source_ip', ''))
+        self.ui.lineEdit_source_port.setText(str(config.get('source_port', 13400)))
+        self.ui.lineEdit_target_ip.setText(config.get('target_ip', ''))
+        self.ui.lineEdit_target_port.setText(str(config.get('target_port', 13400)))
+        
+        # Source address
+        source_addr = config.get('source_addr', 0x0E80)
+        if isinstance(source_addr, int):
+            self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
+        else:
+            self.ui.lineEdit_source_addr.setText(str(source_addr))
+        
+        # Target address
+        target_addr = config.get('target_addr', 0x1234)
+        if isinstance(target_addr, int):
+            self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
+        else:
+            self.ui.lineEdit_target_addr.setText(str(target_addr))
+        
+        # MAC address
+        self.ui.lineEdit_mac.setText(self._format_mac_address(config.get('mac_address', '')))
+    
+    def _load_last_connection(self):
+        """Load first saved device config if exists."""
+        try:
+            if not os.path.exists(DEVICES_CONFIG_FILE):
+                return
+            
+            with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
+                device_configs = json.load(f)
+            
+            # Get first device config (skip special keys starting with _)
+            for key, config in device_configs.items():
+                if not key.startswith('_'):
+                    self._populate_ui_from_config(config)
+                    logger.info(f"Loaded saved device: {config.get('vin', '')} at {config.get('target_ip', '')}")
+                    break
+            
+        except Exception as e:
+            logger.error(f"Failed to load last connection: {e}")
+    
     def on_send_clicked(self):
         """Handle send button click."""
         if not self.is_connected or not self.doip_session:

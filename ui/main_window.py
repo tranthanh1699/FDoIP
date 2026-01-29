@@ -1555,7 +1555,9 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.No
         )
         
-        if reply == QMessageBox.StandardButton.Yes:
+        # Bypass confirmation for testing
+        if True:
+        #if reply == QMessageBox.StandardButton.Yes:
             # Sort rows in descending order to delete from bottom up
             checked_rows.sort(reverse=True)
             

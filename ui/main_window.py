@@ -75,9 +75,9 @@ class MainWindow(QMainWindow):
         # Periodic message timers {row: QTimer}
         self.periodic_timers = {}
         
-        # Message queue system (FIFO queue for sequential sending)
-        self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
-        self.is_sending_busy = False  # Flag to track if a send is in progress
+                                        # Message queue system (FIFO queue for sequential sending)
+        self.send_queue      = deque()  # Queue of (uds_bytes, description) tuples
+        self.is_sending_busy = False    # Flag to track if a send is in progress
         
         # Log file settings
         self.log_file_path = None
@@ -86,10 +86,10 @@ class MainWindow(QMainWindow):
         
         # Log level filters (all enabled by default)
         self.log_filters = {
-            "INFO": True,
-            "SEND": True,
-            "RECV": True,
-            "ERROR": True,
+            "INFO"   : True,
+            "SEND"   : True,
+            "RECV"   : True,
+            "ERROR"  : True,
             "WARNING": True
         }
         
@@ -439,7 +439,7 @@ class MainWindow(QMainWindow):
                 config_dict = config.__dict__
             else:
                 config_dict = dict(config)
-            with open(self.CONFIG_FILE, "w", encoding="utf-8") as f:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 json.dump(config_dict, f, indent=2)
             self.log_message(f"Config saved to {CONFIG_FILE}", "INFO")
         except Exception as e:
@@ -690,7 +690,7 @@ class MainWindow(QMainWindow):
         # Use class method to build from hex string
         return uiData_udsMessage.from_hex_string(message_text)
         
-    def set_network_interfaces(self, interfaces: List[str]):
+    def set_network_interfaces(self, interfaces: list[str]):
         """
         Set available network interfaces in combo box.
         

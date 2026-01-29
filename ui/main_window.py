@@ -339,7 +339,7 @@ class MainWindow(QMainWindow):
         # Process each device
         for ip, info in devices:
             # Create display name
-            vin = info.get('vin', 'Unknown')
+            vin          = info.get('vin', 'Unknown')
             logical_addr = info.get('logical_address', 0)
             display_name = f"{ip} - VIN:{vin} - Addr:0x{logical_addr:04X}"
             
@@ -349,7 +349,7 @@ class MainWindow(QMainWindow):
                 'port'           : 13400,                 # Default DoIP port
                 'logical_address': logical_addr,
                 'vin'            : vin,
-                'eid'            : info.get('eid', ''),
+                'mac_address'    : info.get('mac_address', ''),
                 'gid'            : info.get('gid', '')
             }
             
@@ -390,13 +390,24 @@ class MainWindow(QMainWindow):
             else:
                 self.ui.lineEdit_target_addr.setText(str(target_addr))
             
-            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', ''))
+            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', device.get('mac_address', '')))
             self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
         else:
             # Auto-fill with default connection info from scan
             self.ui.lineEdit_target_ip.setText(device['ip'])
             self.ui.lineEdit_target_port.setText(str(device['port']))
             self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
+            # Set MAC address from scan result
+            if device.get('mac_address'):
+                self.ui.lineEdit_mac.setText(device['mac_address'])
+            # Keep source IP and source port from current values or defaults
+            if not self.ui.lineEdit_source_ip.text().strip():
+                self.ui.lineEdit_source_ip.setText('')  # Let user set this
+            if not self.ui.lineEdit_source_port.text().strip():
+                self.ui.lineEdit_source_port.setText('13400')
+            # Source address defaults
+            if not self.ui.lineEdit_source_addr.text().strip():
+                self.ui.lineEdit_source_addr.setText('0x0E80')
         
         # Fields remain editable (only lock when connected)
         self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")

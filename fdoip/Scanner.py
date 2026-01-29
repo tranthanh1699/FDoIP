@@ -49,7 +49,7 @@ class DoIPScanner:
         
         Returns:
             List of tuples: [(ip, info_dict), ...]
-            where info_dict contains: vin, logical_addr, eid, gid
+            where info_dict contains: vin, logical_addr, mac_address, gid
         
         Example:
             scanner = DoIPScanner(timeout=10.0)
@@ -131,12 +131,12 @@ class DoIPScanner:
             payload: DoIP VID response payload
         
         Returns:
-            dict with keys: vin, logical_addr, eid, gid
+            dict with keys: vin, logical_addr, mac_address, gid
         """
         return {
             'vin': payload[0:17].decode('ascii', errors='ignore').strip('\x00'),
             'logical_addr': int.from_bytes(payload[17:19], 'big'),
-            'eid': payload[19:25].hex().upper(),
+            'mac_address': payload[19:25].hex().upper(),
             'gid': payload[25:31].hex().upper(),
         }
 
@@ -156,7 +156,7 @@ def scan_devices(
     
     Returns:
         List of tuples: [(ip, info_dict), ...]
-        where info_dict contains: vin, logical_addr, eid, gid
+        where info_dict contains: vin, logical_addr, mac_address, gid
     
     Example:
         # Simple usage

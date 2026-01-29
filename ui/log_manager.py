@@ -6,8 +6,8 @@ auto-scrolling, and file saving capabilities.
 
 import os
 from datetime import datetime
-from typing import Optional
-from PyQt6.QtWidgets import QTextEdit, QCheckBox, QLabel, QHBoxLayout, QSpacerItem, QSizePolicy
+from typing import Optional, Dict
+from PyQt6.QtWidgets import QTextEdit, QCheckBox, QLineEdit
 from PyQt6.QtGui import QTextCursor
 
 from utils.logger import get_logger
@@ -34,19 +34,22 @@ class LogManager:
         max_log_entries: Maximum number of log entries to keep
     """
     
-    def __init__(self, text_edit: QTextEdit, filter_layout: QHBoxLayout, 
-                 auto_scroll_checkbox: QCheckBox, auto_save_checkbox: QCheckBox,
-                 log_path_line_edit) -> None:
+    def __init__(self, text_edit: QTextEdit, 
+                 filter_checkboxes: Dict[str, QCheckBox],
+                 auto_scroll_checkbox: QCheckBox, 
+                 auto_save_checkbox: QCheckBox,
+                 log_path_line_edit: QLineEdit) -> None:
         """Initialize log manager.
         
         Args:
             text_edit: QTextEdit widget for log display
-            filter_layout: Layout for filter checkboxes
+            filter_checkboxes: Dict mapping log level to filter checkbox
             auto_scroll_checkbox: Checkbox for auto-scroll control
             auto_save_checkbox: Checkbox for auto-save control
             log_path_line_edit: LineEdit showing log file path
         """
         self.text_edit = text_edit
+        self.filter_checkboxes = filter_checkboxes
         self.auto_scroll_checkbox = auto_scroll_checkbox
         self.auto_save_checkbox = auto_save_checkbox
         self.log_path_line_edit = log_path_line_edit
@@ -77,36 +80,15 @@ class LogManager:
             "WARNING": "#FF9800"  # Orange
         }
         
-        # Setup filter checkboxes
-        self._setup_log_filters(filter_layout)
+        # Connect filter checkbox signals
+        for level, checkbox in self.filter_checkboxes.items():
+            checkbox.toggled.connect(lambda checked, lvl=level: self._on_log_filter_toggled(lvl, checked))
         
         # Ensure log directory exists
         self._ensure_log_directory()
         
         # Initialize log file path with timestamp
         self._init_log_file_path()
-    
-    def _setup_log_filters(self, layout: QHBoxLayout) -> None:
-        """Setup log level filter checkboxes.
-        
-        Args:
-            layout: Layout to add filter controls to
-        """
-        # Add label
-        label = QLabel("Show:")
-        layout.insertWidget(0, label)
-        
-        # Create checkboxes for each log level
-        log_levels = ["INFO", "SEND", "RECV", "ERROR", "WARNING"]
-        for level in log_levels:
-            checkbox = QCheckBox(level)
-            checkbox.setChecked(True)
-            checkbox.toggled.connect(lambda checked, lvl=level: self._on_log_filter_toggled(lvl, checked))
-            layout.insertWidget(len(log_levels) - log_levels.index(level), checkbox)
-        
-        # Add spacer
-        spacer = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        layout.insertItem(layout.count() - 4, spacer)
     
     def _on_log_filter_toggled(self, level: str, checked: bool) -> None:
         """Handle log filter checkbox toggle.

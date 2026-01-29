@@ -31,6 +31,7 @@ from utils.config import (
 
 from .threading import WorkerThread
 from .log_manager import LogManager
+from .connection_manager import ConnectionManager
 
 from fdoip import (
     scan_devices,
@@ -58,13 +59,6 @@ class MainWindow(QMainWindow):
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)
         
-        # Connection state
-        self.is_connected = False
-        self.doip_session: Optional[DoIPSession] = None
-        self.worker_thread: Optional[WorkerThread] = None
-        self.is_worker_busy = False  # Flag to track if worker thread is busy
-        self.scanned_devices: Dict[str, dict] = {}  # Store scan results: {display_name: device_info}
-        
         # Keep session timer
         self.keep_session_timer = QTimer()
         self.keep_session_timer.setInterval(2000)  # Send 3E 00 every 2 seconds
@@ -80,17 +74,47 @@ class MainWindow(QMainWindow):
         self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
         self.is_sending_busy = False  # Flag to track if a send is in progress
         
+        # Worker thread for general tasks
+        self.worker_thread: Optional[WorkerThread] = None
+        self.is_worker_busy = False
+        
         # Initialize UI components
         self._init_ui()
         
         # Initialize log manager (must be after UI setup)
         self.log_manager = LogManager(
             text_edit=self.ui.textEdit_log,
-            filter_layout=self.ui.horizontalLayout_log_save,
+            filter_checkboxes={
+                "INFO": self.ui.checkBox_filter_INFO,
+                "SEND": self.ui.checkBox_filter_SEND,
+                "RECV": self.ui.checkBox_filter_RECV,
+                "ERROR": self.ui.checkBox_filter_ERROR,
+                "WARNING": self.ui.checkBox_filter_WARNING
+            },
             auto_scroll_checkbox=self.ui.checkBox_auto_scroll_log,
             auto_save_checkbox=self.ui.checkBox_auto_save_log,
             log_path_line_edit=self.ui.lineEdit_log_path
         )
+        
+        # Initialize connection manager (must be after UI setup)
+        self.connection_manager = ConnectionManager(
+            scan_button=self.ui.pushButton_scan,
+            connect_button=self.ui.pushButton_connect,
+            interface_combo=self.ui.comboBox_interface,
+            source_ip_edit=self.ui.lineEdit_source_ip,
+            source_port_edit=self.ui.lineEdit_source_port,
+            target_ip_edit=self.ui.lineEdit_target_ip,
+            target_port_edit=self.ui.lineEdit_target_port,
+            source_addr_edit=self.ui.lineEdit_source_addr,
+            target_addr_edit=self.ui.lineEdit_target_addr,
+            mac_edit=self.ui.lineEdit_mac
+        )
+        
+        # Connect connection_manager signals
+        self.connection_manager.log_message.connect(self.log_manager.log_message)
+        self.connection_manager.connected.connect(self._on_connected)
+        self.connection_manager.disconnected.connect(self._on_disconnected)
+        self.connection_manager.connection_failed.connect(self._on_connection_failed)
         
         # Set auto-scroll checkbox initial state
         self.ui.checkBox_auto_scroll_log.setChecked(True)
@@ -102,7 +126,7 @@ class MainWindow(QMainWindow):
         self.load_messages()
         
         # Load last connection config if exists
-        self._load_last_connection()
+        self.connection_manager.load_last_connection()
         
     def _init_ui(self):
         """Initialize UI components."""
@@ -167,8 +191,9 @@ class MainWindow(QMainWindow):
         
     def _connect_signals(self):
         """Connect UI signals to slots."""
-        self.ui.pushButton_scan.clicked.connect(self.on_scan_clicked)
-        self.ui.pushButton_connect.clicked.connect(self.on_connect_clicked)
+        # Connection manager signals are already connected in __init__
+        
+        # UI action buttons
         self.ui.pushButton_send.clicked.connect(self.on_send_clicked)
         self.ui.pushButton_clear.clicked.connect(self.on_clear_clicked)
         
@@ -179,9 +204,6 @@ class MainWindow(QMainWindow):
         
         # Test button
         self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
-        
-        # Device selection
-        self.ui.comboBox_interface.currentTextChanged.connect(self.on_device_selected)
         
         # Diagnostic operation buttons
         self.ui.pushButton_default_session.clicked.connect(self.on_default_session)
@@ -233,299 +255,40 @@ class MainWindow(QMainWindow):
                 self.worker_thread = None
                 self.is_worker_busy = False
     
-    def _format_mac_address(self, mac: str) -> str:
-        """Format MAC address with colons (e.g., 01:23:45:67:89:AB)."""
-        if not mac:
-            return ""
-        # Remove any existing separators
-        mac_clean = mac.replace(":", "").replace("-", "").replace(" ", "").upper()
-        # Add colons every 2 characters
-        if len(mac_clean) == 12:
-            return ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
-        return mac  # Return original if not 12 chars
-
-    def on_scan_clicked(self):
-        """Handle scan button click."""
-        if self.is_worker_busy:
-            self.log_warning("Operation in progress, please wait...")
-            return
+    # ========== Connection State Handlers ==========
+    
+    def _on_connected(self, session):
+        """Handle successful connection."""
+        self.doip_session = session
+        self.is_connected = True
+        self.set_connected(True)
+        self.statusBar().showMessage("Connected")
+    
+    def _on_disconnected(self):
+        """Handle disconnection."""
+        self.doip_session = None
+        self.is_connected = False
         
-        self.log_message("Scanning for DoIP devices...", "INFO")
-        self.ui.pushButton_scan.setEnabled(False)
-
-        # Cleanup old worker
+        # Clear send queue and reset busy flags
+        self.send_queue.clear()
+        self.is_sending_busy = False
+        
+        # Cleanup worker thread
         self._cleanup_worker_thread()
         
-        self.is_worker_busy = True
-        self.worker_thread = WorkerThread(scan_devices)
-        self.worker_thread.finished.connect(self._on_scan_finished)
-        self.worker_thread.start()
+        # Close log file if open
+        self.log_manager.close_log_file()
+        
+        # Stop all periodic timers
+        self._stop_all_periodic_timers()
+        
+        self.set_connected(False)
+        self.statusBar().showMessage("Disconnected")
     
-    def _on_scan_finished(self, devices):
-        """Handle scan results."""
-        self.is_worker_busy = False
-        self.ui.pushButton_scan.setEnabled(True)
-        
-        if not devices:
-            self.log_warning("No DoIP devices found")
-            return
-        
-        self.log_message(f"Found {len(devices)} device(s)", "INFO")
-        
-        # Clear previous results
-        self.scanned_devices.clear()
-        self.ui.comboBox_interface.clear()
-        
-        # Add placeholder
-        self.ui.comboBox_interface.addItem("-- Select Device --")
-        
-        # Process each device
-        for ip, info in devices:
-            # Create display name
-            vin          = info.get('vin', 'Unknown')
-            logical_addr = info.get('logical_addr', 0)
-            display_name = f"{ip} - VIN:{vin} - Addr:0x{logical_addr:04X}"
-            
-            # Store device info
-            self.scanned_devices[display_name] = {
-                'ip'             : ip,
-                'port'           : 13400,                 # Default DoIP port
-                'logical_addr': logical_addr,
-                'vin'            : vin,
-                'mac_address'    : info.get('mac_address', ''),
-                'gid'            : info.get('gid', ''),
-                'source_ip'      : info.get('source_ip', '')  # Host IP from scan
-            }
-            
-            # Add to combobox
-            self.ui.comboBox_interface.addItem(display_name)
-            
-            # Save scanned device info to config immediately
-            device_key = f"{ip}_{logical_addr:04X}"
-            self._save_scanned_device_config(device_key, self.scanned_devices[display_name])
-            
-            # Log device info
-            self.log_message(f"  └─ {ip}: VIN={vin}, LogAddr=0x{logical_addr:04X}", "INFO")
-    
-    def on_device_selected(self, device_name: str):
-        """Handle device selection from combobox."""
-        if device_name == "-- Select Device --" or device_name not in self.scanned_devices:
-            return
-        
-        device = self.scanned_devices[device_name]
-        device_key = f"{device['ip']}_{device['logical_addr']:04X}"
-        
-        # Load saved config first (user-configured values take priority)
-        saved_config = self._load_device_config(device_key)
-        
-        if saved_config:
-            # User has connected before - use saved config
-            self._populate_ui_from_config(saved_config)
-            self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
-        else:
-            # First time - use scanned info + defaults
-            config = {
-                'source_ip': device.get('source_ip', ''),
-                'source_port': 13400,
-                'source_addr': 0x0E80,
-                'target_ip': device['ip'],
-                'target_port': device['port'],
-                'target_addr': device['logical_addr'],
-                'mac_address': device.get('mac_address', '')
-            }
-            self._populate_ui_from_config(config)
-        
-        self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")
-        
-    def on_connect_clicked(self):
-        """Handle connect button click."""
-        if self.is_connected:
-            # Disconnect
-            self.disconnect_device()
-        else:
-            # Connect
-            try:
-                config = self.get_config()
-                
-                # Disable connect button during connection
-                self.ui.pushButton_connect.setEnabled(False)
-                self.log_message(f"Connecting to {config.target_ip}:{config.target_port}...", "INFO")
-                
-                # Save device-specific config
-                device_name = self.ui.comboBox_interface.currentText()
-                if device_name != "-- Select Device --" and device_name in self.scanned_devices:
-                    device = self.scanned_devices[device_name]
-                    device_key = f"{device['ip']}_{device['logical_addr']:04X}"
-                    self._save_device_config(device_key, config)
-                
-                # Create and run connection in worker thread
-                self.worker_thread = WorkerThread(self._connect_doip, config)
-                self.worker_thread.finished.connect(self._on_connect_finished)
-                self.worker_thread.start()
-                
-            except ValueError as e:
-                self.log_error(f"Configuration error: {e}")
-                self.ui.pushButton_connect.setEnabled(True)
-    
-    def _save_device_config(self, device_key: str = None, config: uiData_Config = None):
-        """
-        Save device-specific configuration.
-        
-        Args:
-            device_key: Unique device identifier (e.g., "192.168.1.10_1234"). 
-                       If None, uses currently selected device.
-            config: Configuration to save. If None, gets current config from UI.
-        """
-        try:
-            # Auto-detect device_key if not provided
-            if device_key is None:
-                device_name = self.ui.comboBox_interface.currentText()
-                if device_name == "-- Select Device --" or device_name not in self.scanned_devices:
-                    logger.debug("Skip save: no valid device selected")
-                    return
-                device = self.scanned_devices[device_name]
-                device_key = f"{device['ip']}_{device['logical_addr']:04X}"
-            
-            # Auto-get config if not provided
-            if config is None:
-                try:
-                    config = self.get_config()
-                except ValueError as e:
-                    logger.debug(f"Skip save: invalid config - {e}")
-                    return
-            
-            # Load existing device configs
-            device_configs = {}
-            
-            if os.path.exists(DEVICES_CONFIG_FILE):
-                with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
-                    device_configs = json.load(f)
-            
-            # Save config for this device
-            if hasattr(config, "__dict__"):
-                config_dict = config.__dict__
-            else:
-                config_dict = dict(config)
-            
-            device_configs[device_key] = config_dict
-            
-            # Write back to file
-            with open(DEVICES_CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(device_configs, f, indent=2)
-            
-            logger.debug(f"Device config saved for {device_key}")
-        except Exception as e:
-            logger.error(f"Failed to save device config: {e}")
-    
-    def _save_scanned_device_config(self, device_key: str, device_info: dict):
-        """
-        Save scanned device information to config file.
-        This preserves network info (IP, port, MAC, etc.) from network scan.
-        Does NOT save source_addr or target_addr - these must be configured by user.
-        
-        Args:
-            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
-            device_info: Device information from scan
-        """
-        try:
-            # Load existing device configs
-            device_configs = {}
-            if os.path.exists(DEVICES_CONFIG_FILE):
-                with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
-                    device_configs = json.load(f)
-            
-            # Get existing config for this device (if any)
-            existing_config = device_configs.get(device_key, {})
-            
-            # Update with scanned device info (network layer only)
-            # Preserve user-configured addresses (source_addr, target_addr)
-            scanned_config = {
-                'interface'    : self.ui.comboBox_interface.currentText() if existing_config.get('interface') else '',
-                'source_ip'    : device_info.get('source_ip', existing_config.get('source_ip', '')),
-                'source_port'  : existing_config.get('source_port', 13400),
-                'source_addr'  : existing_config.get('source_addr', 0x0E80),  # Keep user config
-                'target_ip'    : device_info['ip'],
-                'target_port'  : device_info['port'],
-                'target_addr'  : existing_config.get('target_addr', device_info['logical_addr']),  # Keep user config, fallback to gateway
-                'mac_address'  : device_info.get('mac_address', ''),
-                'vin'          : device_info.get('vin', ''),
-                'gid'          : device_info.get('gid', '')
-            }
-            
-            device_configs[device_key] = scanned_config
-            
-            # Write back to file
-            with open(DEVICES_CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(device_configs, f, indent=2)
-            
-            logger.debug(f"Scanned device config saved for {device_key}")
-        except Exception as e:
-            logger.error(f"Failed to save scanned device config: {e}")
-    
-    def _load_device_config(self, device_key: str) -> Optional[dict]:
-        """
-        Load device-specific configuration.
-        
-        Args:
-            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
-            
-        Returns:
-            Device configuration dict or None if not found
-        """
-        try:
-            if not os.path.exists(DEVICES_CONFIG_FILE):
-                return None
-            
-            with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
-                device_configs = json.load(f)
-            
-            return device_configs.get(device_key, None)
-        except Exception as e:
-            logger.error(f"Failed to load device config: {e}")
-            return None
-    
-    def _populate_ui_from_config(self, config: dict):
-        """Populate UI fields from config dict (reusable helper)."""
-        self.ui.lineEdit_source_ip.setText(config.get('source_ip', ''))
-        self.ui.lineEdit_source_port.setText(str(config.get('source_port', 13400)))
-        self.ui.lineEdit_target_ip.setText(config.get('target_ip', ''))
-        self.ui.lineEdit_target_port.setText(str(config.get('target_port', 13400)))
-        
-        # Source address
-        source_addr = config.get('source_addr', 0x0E80)
-        if isinstance(source_addr, int):
-            self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
-        else:
-            self.ui.lineEdit_source_addr.setText(str(source_addr))
-        
-        # Target address
-        target_addr = config.get('target_addr', 0x1234)
-        if isinstance(target_addr, int):
-            self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
-        else:
-            self.ui.lineEdit_target_addr.setText(str(target_addr))
-        
-        # MAC address
-        self.ui.lineEdit_mac.setText(self._format_mac_address(config.get('mac_address', '')))
-    
-    def _load_last_connection(self):
-        """Load first saved device config if exists."""
-        try:
-            if not os.path.exists(DEVICES_CONFIG_FILE):
-                return
-            
-            with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
-                device_configs = json.load(f)
-            
-            # Get first device config (skip special keys starting with _)
-            for key, config in device_configs.items():
-                if not key.startswith('_'):
-                    self._populate_ui_from_config(config)
-                    logger.info(f"Loaded saved device: {config.get('vin', '')} at {config.get('target_ip', '')}")
-                    break
-            
-        except Exception as e:
-            logger.error(f"Failed to load last connection: {e}")
+    def _on_connection_failed(self, error_msg: str):
+        """Handle connection failure."""
+        QMessageBox.critical(self, "Connection Error", error_msg)
+        self.statusBar().showMessage("Connection failed")
     
     def on_send_clicked(self):
         """Handle send button click."""
@@ -717,34 +480,6 @@ class MainWindow(QMainWindow):
                 self.ui.checkBox_keep_session.setChecked(False)
             self.statusBar().showMessage("Disconnected")
             
-    def disconnect_device(self):
-        """Disconnect from device."""
-        if self.doip_session and self.doip_session.is_connected():
-            try:
-                self.log_message("Disconnecting...", "INFO")
-                self.doip_session.deactivate_routing()
-                self.doip_session.disconnect()
-                self.log_message("Disconnected successfully", "INFO")
-            except Exception as e:
-                self.log_error(f"Error during disconnect: {e}")
-            finally:
-                self.doip_session = None
-        
-        # Clear send queue and reset busy flags
-        self.send_queue.clear()
-        self.is_sending_busy = False
-        
-        # Cleanup worker thread
-        self._cleanup_worker_thread()
-        
-        # Close log file if open
-        self.log_manager.close_log_file()
-        
-        # Stop all periodic timers
-        self._stop_all_periodic_timers()
-        
-        self.set_connected(False)
-        
     def log_message(self, message: str, msg_type: str = "INFO"):
         """Delegate to log_manager."""
         self.log_manager.log_message(message, msg_type)
@@ -761,49 +496,6 @@ class MainWindow(QMainWindow):
         """Delegate to log_manager."""
         self.log_manager.log_warning(warning)
 
-    def _connect_doip(self, config: uiData_Config) -> dict:
-        """Connect to DoIP device (runs in worker thread)."""
-        try:
-            # Create session
-            session = DoIPSession(
-                host=config.target_ip,
-                port=config.target_port,
-                source_address=config.source_addr,
-                target_address=config.target_addr,
-            )
-            
-            # Connect TCP
-            session.connect()
-            
-            # Activate routing
-            if not session.activate_routing():
-                raise RoutingActivationError("Routing activation failed", 0x00)
-            
-            return {"success": True, "session": session, "error": None}
-            
-        except ConnectionError as e:
-            return {"success": False, "session": None, "error": f"Connection failed: {e}"}
-        except RoutingActivationError as e:
-            return {"success": False, "session": None, "error": f"Routing activation failed: {e}"}
-        except Exception as e:
-            return {"success": False, "session": None, "error": f"Unexpected error: {e}"}
-    
-    def _on_connect_finished(self, result: dict):
-        """Handle connection result (runs in main thread)."""
-        self.is_worker_busy = False
-        self.ui.pushButton_connect.setEnabled(True)
-        
-        if result["success"]:
-            self.doip_session = result["session"]
-            config = self.get_config()
-            self.log_message(f"✓ TCP connected to {config.target_ip}:{config.target_port}", "INFO")
-            self.log_message(f"✓ Routing activated (src: 0x{config.source_addr:04X}, tgt: 0x{config.target_addr:04X})", "INFO")
-            self.set_connected(True)
-            self.statusBar().showMessage("Connected")
-        else:
-            self.log_error(result["error"])
-            self.statusBar().showMessage("Connection failed")
-    
     def _send_uds(self, uds_bytes: bytes) -> dict:
         """Send UDS message and receive response (runs in worker thread)."""
         try:

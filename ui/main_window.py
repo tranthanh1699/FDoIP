@@ -350,7 +350,8 @@ class MainWindow(QMainWindow):
                 'logical_address': logical_addr,
                 'vin'            : vin,
                 'mac_address'    : info.get('mac_address', ''),
-                'gid'            : info.get('gid', '')
+                'gid'            : info.get('gid', ''),
+                'source_ip'      : info.get('source_ip', '')  # Host IP from scan
             }
             
             # Add to combobox
@@ -374,11 +375,16 @@ class MainWindow(QMainWindow):
         # Always prioritize scanned device info (target side)
         self.ui.lineEdit_target_ip.setText(device['ip'])
         self.ui.lineEdit_target_port.setText(str(device['port']))
+        # Show gateway address from scan, but allow user to edit for actual MCU address
         self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
         
         # Set MAC address from scan result
         if device.get('mac_address'):
             self.ui.lineEdit_mac.setText(device['mac_address'])
+        
+        # Set source IP from scan if available
+        if device.get('source_ip'):
+            self.ui.lineEdit_source_ip.setText(device['source_ip'])
         
         # Load saved config only for source fields (user-configured)
         saved_config = self._load_device_config(device_key)
@@ -535,7 +541,8 @@ class MainWindow(QMainWindow):
     def _save_scanned_device_config(self, device_key: str, device_info: dict):
         """
         Save scanned device information to config file.
-        This preserves target-side info (IP, port, MAC, etc.) from network scan.
+        This preserves network info (IP, port, MAC, etc.) from network scan.
+        Does NOT save source_addr or target_addr - these must be configured by user.
         
         Args:
             device_key: Unique device identifier (e.g., "192.168.1.10_1234")
@@ -551,15 +558,16 @@ class MainWindow(QMainWindow):
             # Get existing config for this device (if any)
             existing_config = device_configs.get(device_key, {})
             
-            # Update with scanned device info (target side), preserve source side
+            # Update with scanned device info (network layer only)
+            # Preserve user-configured addresses (source_addr, target_addr)
             scanned_config = {
                 'interface'    : self.ui.comboBox_interface.currentText() if existing_config.get('interface') else '',
-                'source_ip'    : existing_config.get('source_ip', ''),
+                'source_ip'    : device_info.get('source_ip', existing_config.get('source_ip', '')),
                 'source_port'  : existing_config.get('source_port', 13400),
-                'source_addr'  : existing_config.get('source_addr', 0x0E80),
+                'source_addr'  : existing_config.get('source_addr', 0x0E80),  # Keep user config
                 'target_ip'    : device_info['ip'],
                 'target_port'  : device_info['port'],
-                'target_addr'  : device_info['logical_address'],
+                'target_addr'  : existing_config.get('target_addr', device_info['logical_address']),  # Keep user config, fallback to gateway
                 'mac_address'  : device_info.get('mac_address', ''),
                 'vin'          : device_info.get('vin', ''),
                 'gid'          : device_info.get('gid', '')

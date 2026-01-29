@@ -49,7 +49,7 @@ class DoIPScanner:
         
         Returns:
             List of tuples: [(ip, info_dict), ...]
-            where info_dict contains: vin, logical_addr, mac_address, gid
+            where info_dict contains: vin, logical_addr, mac_address, gid, source_ip
         
         Example:
             scanner = DoIPScanner(timeout=10.0)
@@ -86,6 +86,10 @@ class DoIPScanner:
             sent = sock.sendto(request, target)
             logger.info(f"Sent {sent} bytes")
             
+            # Get local source IP that was used
+            local_ip = sock.getsockname()[0]
+            logger.debug(f"Using source IP: {local_ip}")
+            
             # Listen for responses
             end_time = time.time() + self.timeout
             logger.info(f"Listening for responses (timeout: {self.timeout}s)...")
@@ -108,6 +112,7 @@ class DoIPScanner:
                     if header.payload_type == DOIP_VEHICLE_ANNOUNCEMENT_MESSAGE and len(payload) >= 32:
                         if ip not in results:
                             results[ip] = self._parse_vehicle_info(payload)
+                            results[ip]['source_ip'] = local_ip  # Add detected source IP
                             logger.info(f"Found device at {ip}: VIN={results[ip]['vin']}")
                 
                 except socket.timeout:
@@ -156,7 +161,7 @@ def scan_devices(
     
     Returns:
         List of tuples: [(ip, info_dict), ...]
-        where info_dict contains: vin, logical_addr, mac_address, gid
+        where info_dict contains: vin, logical_addr, mac_address, gid, source_ip
     
     Example:
         # Simple usage

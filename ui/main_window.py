@@ -297,6 +297,17 @@ class MainWindow(QMainWindow):
             finally:
                 self.worker_thread = None
                 self.is_worker_busy = False
+    
+    def _format_mac_address(self, mac: str) -> str:
+        """Format MAC address with colons (e.g., 01:23:45:67:89:AB)."""
+        if not mac:
+            return ""
+        # Remove any existing separators
+        mac_clean = mac.replace(":", "").replace("-", "").replace(" ", "").upper()
+        # Add colons every 2 characters
+        if len(mac_clean) == 12:
+            return ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+        return mac  # Return original if not 12 chars
 
     def on_scan_clicked(self):
         """Handle scan button click."""
@@ -394,7 +405,7 @@ class MainWindow(QMainWindow):
                 self.ui.lineEdit_target_addr.setText(str(target_addr))
             
             # MAC address from saved config or scanned
-            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', device.get('mac_address', '')))
+            self.ui.lineEdit_mac.setText(self._format_mac_address(saved_config.get('mac_address', device.get('mac_address', ''))))
             
             self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
         else:
@@ -405,7 +416,7 @@ class MainWindow(QMainWindow):
             
             # Set MAC address from scan result
             if device.get('mac_address'):
-                self.ui.lineEdit_mac.setText(device['mac_address'])
+                self.ui.lineEdit_mac.setText(self._format_mac_address(device['mac_address']))
             
             # Set source IP from scan if available
             if device.get('source_ip'):

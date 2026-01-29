@@ -168,7 +168,7 @@ class MainWindow(QMainWindow):
         self.ui.textEdit_log.setUpdatesEnabled(True)
         
         # Scroll to bottom if auto scroll is enabled
-        if self.auto_scroll_log:
+        if self.ui.checkBox_auto_scroll_log.isChecked():
             scrollbar = self.ui.textEdit_log.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
     
@@ -840,7 +840,7 @@ class MainWindow(QMainWindow):
             self.ui.textEdit_log.insertHtml(formatted_message)
             
             # Scroll to bottom if auto scroll is enabled
-            if self.auto_scroll_log:
+            if self.ui.checkBox_auto_scroll_log.isChecked():
                 scrollbar = self.ui.textEdit_log.verticalScrollBar()
                 scrollbar.setValue(scrollbar.maximum())
         
@@ -1716,7 +1716,6 @@ class MainWindow(QMainWindow):
     
     def on_auto_scroll_log_toggled(self, checked: bool):
         """Handle auto scroll checkbox toggle."""
-        self.auto_scroll_log = checked
         logger.debug(f"Auto scroll: {'enabled' if checked else 'disabled'}")
     
     def on_auto_save_log_toggled(self, checked: bool):

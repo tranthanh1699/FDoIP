@@ -75,14 +75,17 @@ class MainWindow(QMainWindow):
         # Periodic message timers {row: QTimer}
         self.periodic_timers = {}
         
-                                        # Message queue system (FIFO queue for sequential sending)
-        self.send_queue      = deque()  # Queue of (uds_bytes, description) tuples
-        self.is_sending_busy = False    # Flag to track if a send is in progress
+        # Message queue system (FIFO queue for sequential sending)
+        self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
+        self.is_sending_busy = False  # Flag to track if a send is in progress
         
         # Log file settings
         self.log_file_path = None
         self.log_file_handle = None
         self._ensure_log_directory()
+        
+        # Auto scroll setting (default: enabled)
+        self.auto_scroll_log = True
         
         # Log level filters (all enabled by default)
         self.log_filters = {
@@ -167,9 +170,10 @@ class MainWindow(QMainWindow):
         # Re-enable updates
         self.ui.textEdit_log.setUpdatesEnabled(True)
         
-        # Scroll to bottom
-        scrollbar = self.ui.textEdit_log.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        # Scroll to bottom if auto scroll is enabled
+        if self.auto_scroll_log:
+            scrollbar = self.ui.textEdit_log.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
     
     def _setup_message_table_columns(self):
         """Setup message table column widths and resize modes (one-time setup)."""
@@ -267,6 +271,7 @@ class MainWindow(QMainWindow):
         self.ui.tableWidget_messages.model().rowsMoved.connect(self.on_messages_reordered)
         
         # Log auto-save controls
+        self.ui.checkBox_auto_scroll_log.toggled.connect(self.on_auto_scroll_log_toggled)
         self.ui.checkBox_auto_save_log.toggled.connect(self.on_auto_save_log_toggled)
         self.ui.pushButton_browse_log.clicked.connect(self.on_browse_log_path)
 
@@ -804,9 +809,10 @@ class MainWindow(QMainWindow):
             self.ui.textEdit_log.setTextCursor(cursor)
             self.ui.textEdit_log.insertHtml(formatted_message)
             
-            # Scroll to bottom
-            scrollbar = self.ui.textEdit_log.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
+            # Scroll to bottom if auto scroll is enabled
+            if self.auto_scroll_log:
+                scrollbar = self.ui.textEdit_log.verticalScrollBar()
+                scrollbar.setValue(scrollbar.maximum())
         
         # Write to file if auto-save is enabled
         if self.ui.checkBox_auto_save_log.isChecked() and self.log_file_handle:
@@ -1282,8 +1288,8 @@ class MainWindow(QMainWindow):
             
             # Column 1: Sequence selection checkbox
             from PyQt6.QtWidgets import QWidget, QHBoxLayout
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
+            chk_widget   = QWidget()
+            chk_layout   = QHBoxLayout(chk_widget)
             chk_sequence = QCheckBox()
             chk_sequence.setChecked(False)
             chk_layout.addWidget(chk_sequence)
@@ -1304,8 +1310,8 @@ class MainWindow(QMainWindow):
             # Column 4: Periodic checkbox
             chk_periodic_widget = QWidget()
             chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = message.get("periodic", False)
+            chk_periodic        = QCheckBox()
+            periodic            = message.get("periodic", False)
             chk_periodic.setChecked(periodic)
             chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
             chk_periodic_layout.addWidget(chk_periodic)
@@ -1313,13 +1319,13 @@ class MainWindow(QMainWindow):
             chk_periodic_layout.setContentsMargins(0, 0, 0, 0)
             self.ui.tableWidget_messages.setCellWidget(row, 4, chk_periodic_widget)
             
-            # Column 5: Period spinbox
+            # Column 5: Period spinbox (always enabled for editing)
             spin_period = QSpinBox()
             spin_period.setRange(50, 10000)
             spin_period.setSingleStep(PERIODIC_SEND_STEP_MS)
             spin_period.setValue(message.get("period_ms", 200))
             spin_period.setSuffix(" ms")
-            spin_period.setEnabled(periodic)
+            # Always enabled so user can set period before enabling periodic
             # Round up to nearest step when value changes
             spin_period.valueChanged.connect(lambda value, s=spin_period: self._round_spinbox_value(s, value))
             self.ui.tableWidget_messages.setCellWidget(row, 5, spin_period)
@@ -1342,8 +1348,8 @@ class MainWindow(QMainWindow):
         messages = []
         
         for row in range(self.ui.tableWidget_messages.rowCount()):
-            name_item = self.ui.tableWidget_messages.item(row, 0)
-            message_item = self.ui.tableWidget_messages.item(row, 1)
+            name_item        = self.ui.tableWidget_messages.item(row, 0)
+            message_item     = self.ui.tableWidget_messages.item(row, 1)
             description_item = self.ui.tableWidget_messages.item(row, 2)
             
             messages.append({
@@ -1378,8 +1384,8 @@ class MainWindow(QMainWindow):
             
             # Column 1: Sequence selection checkbox
             from PyQt6.QtWidgets import QWidget, QHBoxLayout
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
+            chk_widget   = QWidget()
+            chk_layout   = QHBoxLayout(chk_widget)
             chk_sequence = QCheckBox()
             chk_sequence.setChecked(False)
             chk_layout.addWidget(chk_sequence)
@@ -1400,8 +1406,8 @@ class MainWindow(QMainWindow):
             # Column 4: Periodic checkbox
             chk_periodic_widget = QWidget()
             chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = data.get("periodic", False)
+            chk_periodic        = QCheckBox()
+            periodic            = data.get("periodic", False)
             chk_periodic.setChecked(periodic)
             chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
             chk_periodic_layout.addWidget(chk_periodic)
@@ -1580,7 +1586,7 @@ class MainWindow(QMainWindow):
             return
         
         # Get message hex from row
-        hex_item = self.ui.tableWidget_messages.item(row, 2)
+        hex_item  = self.ui.tableWidget_messages.item(row, 2)
         name_item = self.ui.tableWidget_messages.item(row, 3)
         
         if not hex_item or not hex_item.text().strip():
@@ -1623,8 +1629,8 @@ class MainWindow(QMainWindow):
     
     def _init_log_file_path(self):
         """Initialize log file path with timestamp."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"session_{timestamp}.log"
+        timestamp          = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename           = f"session_{timestamp}.log"
         self.log_file_path = os.path.join(LOG_DIR, filename)
         self.ui.lineEdit_log_path.setText(self.log_file_path)
     
@@ -1643,7 +1649,7 @@ class MainWindow(QMainWindow):
             logger.info(f"Opened log file: {self.log_file_path}")
             
             # Write header
-            header = f"=== DoIP Diagnostic Session Log ===\n"
+            header  = f"=== DoIP Diagnostic Session Log ===\n"
             header += f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
             header += f"{'='*50}\n\n"
             self.log_file_handle.write(header)
@@ -1665,7 +1671,7 @@ class MainWindow(QMainWindow):
         if self.log_file_handle:
             try:
                 # Write footer
-                footer = f"\n{'='*50}\n"
+                footer  = f"\n{'='*50}\n"
                 footer += f"Ended: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 footer += f"=== End of Log ===\n"
                 self.log_file_handle.write(footer)
@@ -1675,6 +1681,11 @@ class MainWindow(QMainWindow):
                 logger.info("Closed log file")
             except Exception as e:
                 logger.error(f"Failed to close log file: {e}")
+    
+    def on_auto_scroll_log_toggled(self, checked: bool):
+        """Handle auto scroll checkbox toggle."""
+        self.auto_scroll_log = checked
+        logger.debug(f"Auto scroll: {'enabled' if checked else 'disabled'}")
     
     def on_auto_save_log_toggled(self, checked: bool):
         """Handle auto-save log checkbox toggle."""

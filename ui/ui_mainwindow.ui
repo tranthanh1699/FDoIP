@@ -516,6 +516,16 @@
        <item>
         <layout class="QHBoxLayout" name="horizontalLayout_log_save">
          <item>
+          <widget class="QCheckBox" name="checkBox_auto_scroll_log">
+           <property name="text">
+            <string>Auto scroll</string>
+           </property>
+           <property name="checked">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item>
           <widget class="QCheckBox" name="checkBox_auto_save_log">
            <property name="text">
             <string>Auto-save logs to file</string>

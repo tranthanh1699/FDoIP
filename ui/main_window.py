@@ -340,14 +340,14 @@ class MainWindow(QMainWindow):
         for ip, info in devices:
             # Create display name
             vin          = info.get('vin', 'Unknown')
-            logical_addr = info.get('logical_address', 0)
+            logical_addr = info.get('logical_addr', 0)
             display_name = f"{ip} - VIN:{vin} - Addr:0x{logical_addr:04X}"
             
             # Store device info
             self.scanned_devices[display_name] = {
                 'ip'             : ip,
                 'port'           : 13400,                 # Default DoIP port
-                'logical_address': logical_addr,
+                'logical_addr': logical_addr,
                 'vin'            : vin,
                 'mac_address'    : info.get('mac_address', ''),
                 'gid'            : info.get('gid', ''),
@@ -370,13 +370,13 @@ class MainWindow(QMainWindow):
             return
         
         device = self.scanned_devices[device_name]
-        device_key = f"{device['ip']}_{device['logical_address']:04X}"
+        device_key = f"{device['ip']}_{device['logical_addr']:04X}"
         
         # Always prioritize scanned device info (target side)
         self.ui.lineEdit_target_ip.setText(device['ip'])
         self.ui.lineEdit_target_port.setText(str(device['port']))
         # Show gateway address from scan, but allow user to edit for actual MCU address
-        self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
+        self.ui.lineEdit_target_addr.setText(f"0x{device['logical_addr']:04X}")
         
         # Set MAC address from scan result
         if device.get('mac_address'):
@@ -434,7 +434,7 @@ class MainWindow(QMainWindow):
                 device_name = self.ui.comboBox_interface.currentText()
                 if device_name != "-- Select Device --" and device_name in self.scanned_devices:
                     device = self.scanned_devices[device_name]
-                    device_key = f"{device['ip']}_{device['logical_address']:04X}"
+                    device_key = f"{device['ip']}_{device['logical_addr']:04X}"
                     self._save_device_config(device_key, config)
                 
                 # Create and run connection in worker thread
@@ -505,7 +505,7 @@ class MainWindow(QMainWindow):
                     logger.debug("Skip save: no valid device selected")
                     return
                 device = self.scanned_devices[device_name]
-                device_key = f"{device['ip']}_{device['logical_address']:04X}"
+                device_key = f"{device['ip']}_{device['logical_addr']:04X}"
             
             # Auto-get config if not provided
             if config is None:
@@ -567,7 +567,7 @@ class MainWindow(QMainWindow):
                 'source_addr'  : existing_config.get('source_addr', 0x0E80),  # Keep user config
                 'target_ip'    : device_info['ip'],
                 'target_port'  : device_info['port'],
-                'target_addr'  : existing_config.get('target_addr', device_info['logical_address']),  # Keep user config, fallback to gateway
+                'target_addr'  : existing_config.get('target_addr', device_info['logical_addr']),  # Keep user config, fallback to gateway
                 'mac_address'  : device_info.get('mac_address', ''),
                 'vin'          : device_info.get('vin', ''),
                 'gid'          : device_info.get('gid', '')

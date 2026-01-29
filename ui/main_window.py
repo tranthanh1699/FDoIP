@@ -853,16 +853,29 @@ class MainWindow(QMainWindow):
         
         # Check if this log level should be displayed
         if self.log_filters.get(msg_type, True):
-            # Append to log
-            cursor = self.ui.textEdit_log.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            self.ui.textEdit_log.setTextCursor(cursor)
-            self.ui.textEdit_log.insertHtml(formatted_message)
+            # Check auto-scroll setting
+            auto_scroll = self.ui.checkBox_auto_scroll_log.isChecked()
             
-            # Scroll to bottom if auto scroll is enabled
-            if self.ui.checkBox_auto_scroll_log.isChecked():
+            # Insert at end without scrolling
+            if auto_scroll:
+                # Move cursor to end and insert (will auto-scroll)
+                cursor = self.ui.textEdit_log.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                self.ui.textEdit_log.setTextCursor(cursor)
+                self.ui.textEdit_log.insertHtml(formatted_message)
+            else:
+                # Save current scroll position
                 scrollbar = self.ui.textEdit_log.verticalScrollBar()
-                scrollbar.setValue(scrollbar.maximum())
+                old_value = scrollbar.value()
+                
+                # Insert at end
+                cursor = self.ui.textEdit_log.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                self.ui.textEdit_log.setTextCursor(cursor)
+                self.ui.textEdit_log.insertHtml(formatted_message)
+                
+                # Restore scroll position
+                scrollbar.setValue(old_value)
         
         # Write to file if auto-save is enabled
         if self.ui.checkBox_auto_save_log.isChecked() and self.log_file_handle:

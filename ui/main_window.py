@@ -29,7 +29,8 @@ from utils.config import (
     COL_WIDTH_PERIOD_SPIN
 )
 
-LOG_DIR = os.path.join(os.path.dirname(DATA_DIR), ".log")
+from .threading import WorkerThread
+from .log_manager import LogManager
 
 from fdoip import (
     scan_devices,
@@ -79,29 +80,17 @@ class MainWindow(QMainWindow):
         self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
         self.is_sending_busy = False  # Flag to track if a send is in progress
         
-        # Log file settings
-        self.log_file_path = None
-        self.log_file_handle = None
-        self._ensure_log_directory()
-        
-        # Auto scroll setting (default: enabled)
-        self.auto_scroll_log = True
-        
-        # Log level filters (all enabled by default)
-        self.log_filters = {
-            "INFO"   : True,
-            "SEND"   : True,
-            "RECV"   : True,
-            "ERROR"  : True,
-            "WARNING": True
-        }
-        
-        # Store all log entries for filtering (pre-formatted HTML for performance)
-        self.all_log_entries = []  # List of (msg_type, html_string) tuples
-        self.max_log_entries = 10000  # Limit to prevent memory issues
-        
         # Initialize UI components
         self._init_ui()
+        
+        # Initialize log manager (must be after UI setup)
+        self.log_manager = LogManager(
+            text_edit=self.ui.textEdit_log,
+            filter_layout=self.ui.horizontalLayout_log_save,
+            auto_scroll_checkbox=self.ui.checkBox_auto_scroll_log,
+            auto_save_checkbox=self.ui.checkBox_auto_save_log,
+            log_path_line_edit=self.ui.lineEdit_log_path
+        )
         
         # Set auto-scroll checkbox initial state
         self.ui.checkBox_auto_scroll_log.setChecked(True)
@@ -120,63 +109,6 @@ class MainWindow(QMainWindow):
         # Default values now set in .ui file
         # Setup message table columns (one-time setup)
         self._setup_message_table_columns()
-        
-        # Add log filter checkboxes
-        self._setup_log_filters()
-    
-    def _setup_log_filters(self):
-        """Setup log level filter checkboxes."""
-        from PyQt6.QtWidgets import QLabel, QCheckBox
-        
-        # Insert filter controls before auto-save checkbox
-        layout = self.ui.horizontalLayout_log_save
-        
-        # Add label
-        label = QLabel("Show:")
-        layout.insertWidget(0, label)
-        
-        # Create checkboxes for each log level
-        log_levels = ["INFO", "SEND", "RECV", "ERROR", "WARNING"]
-        for level in log_levels:
-            chk = QCheckBox(level)
-            chk.setChecked(True)  # Default: all enabled
-            chk.toggled.connect(lambda checked, lv=level: self._on_log_filter_toggled(lv, checked))
-            layout.insertWidget(layout.count() - 4, chk)  # Insert before auto-save checkbox
-            setattr(self, f"checkBox_log_{level.lower()}", chk)  # Store reference
-        
-        # Add spacer
-        from PyQt6.QtWidgets import QSpacerItem, QSizePolicy
-        spacer = QSpacerItem(20, 20, QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        layout.insertItem(layout.count() - 4, spacer)
-    
-    def _on_log_filter_toggled(self, level: str, checked: bool):
-        """Handle log filter checkbox toggle."""
-        self.log_filters[level] = checked
-        logger.debug(f"Log filter {level}: {'enabled' if checked else 'disabled'}")
-        # Rebuild log display with new filter
-        self._rebuild_log_display()
-    
-    def _rebuild_log_display(self):
-        """Rebuild log display based on current filters."""
-        # Disable updates during rebuild to prevent flickering
-        self.ui.textEdit_log.setUpdatesEnabled(False)
-        
-        # Build filtered HTML in one go (much faster than individual insertions)
-        filtered_html = []
-        for msg_type, html_entry in self.all_log_entries:
-            if self.log_filters.get(msg_type, True):
-                filtered_html.append(html_entry)
-        
-        # Set all HTML at once
-        self.ui.textEdit_log.setHtml(''.join(filtered_html))
-        
-        # Re-enable updates
-        self.ui.textEdit_log.setUpdatesEnabled(True)
-        
-        # Scroll to bottom if auto scroll is enabled
-        if self.ui.checkBox_auto_scroll_log.isChecked():
-            scrollbar = self.ui.textEdit_log.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
     
     def _setup_message_table_columns(self):
         """Setup message table column widths and resize modes (one-time setup)."""
@@ -616,9 +548,7 @@ class MainWindow(QMainWindow):
             
     def on_clear_clicked(self):
         """Handle clear button click."""
-        self.ui.textEdit_log.clear()
-        self.all_log_entries.clear()  # Clear stored entries too
-        self.log_message("Log cleared.", "INFO")
+        self.log_manager.clear_log()
         
     def on_save_log(self):
         """Save log to file."""
@@ -628,7 +558,7 @@ class MainWindow(QMainWindow):
         if filename:
             try:
                 with open(filename, 'w', encoding='utf-8') as f:
-                    f.write(self.ui.textEdit_log.toPlainText())
+                    f.write(self.log_manager.get_log_text())
                 self.log_message(f"Log saved to {filename}", "INFO")
             except Exception as e:
                 QMessageBox.critical(self, "Error", f"Failed to save log: {str(e)}")
@@ -811,7 +741,7 @@ class MainWindow(QMainWindow):
         self._cleanup_worker_thread()
         
         # Close log file if open
-        self._close_log_file()
+        self.log_manager.close_log_file()
         
         # Stop all periodic timers
         self._stop_all_periodic_timers()
@@ -819,100 +749,20 @@ class MainWindow(QMainWindow):
         self.set_connected(False)
         
     def log_message(self, message: str, msg_type: str = "INFO"):
-        """
-        Add message to log window.
-        
-        Args:
-            message: Message to log
-            msg_type: Message type (INFO, SEND, RECV, ERROR, WARNING)
-        """
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        
-        # Color coding based on message type
-        color_map = {
-            "INFO"   : "#808080",   # Gray
-            "SEND"   : "#2196F3",   # Blue
-            "RECV"   : "#4CAF50",   # Green
-            "ERROR"  : "#f44336",   # Red
-            "WARNING": "#FF9800"    # Orange
-        }
-        
-        color = color_map.get(msg_type, "#000000")
-        formatted_message = f'<span style="color: {color};">[{timestamp}] [{msg_type}] {message}</span><br>'
-        
-        # Store log entry (pre-formatted HTML for fast filtering)
-        self.all_log_entries.append((msg_type, formatted_message))
-        
-        # Limit log entries to prevent memory issues (circular buffer)
-        if len(self.all_log_entries) > self.max_log_entries:
-            self.all_log_entries.pop(0)
-            # If we hit the limit, rebuild display to remove old entries
-            if len(self.all_log_entries) == self.max_log_entries:
-                self._rebuild_log_display()
-                return  # Already displayed via rebuild
-        
-        # Check if this log level should be displayed
-        if self.log_filters.get(msg_type, True):
-            # Check auto-scroll setting
-            auto_scroll = self.ui.checkBox_auto_scroll_log.isChecked()
-            
-            # Insert at end without scrolling
-            if auto_scroll:
-                # Move cursor to end and insert (will auto-scroll)
-                cursor = self.ui.textEdit_log.textCursor()
-                cursor.movePosition(QTextCursor.MoveOperation.End)
-                self.ui.textEdit_log.setTextCursor(cursor)
-                self.ui.textEdit_log.insertHtml(formatted_message)
-            else:
-                # Save current scroll position
-                scrollbar = self.ui.textEdit_log.verticalScrollBar()
-                old_value = scrollbar.value()
-                
-                # Insert at end
-                cursor = self.ui.textEdit_log.textCursor()
-                cursor.movePosition(QTextCursor.MoveOperation.End)
-                self.ui.textEdit_log.setTextCursor(cursor)
-                self.ui.textEdit_log.insertHtml(formatted_message)
-                
-                # Restore scroll position
-                scrollbar.setValue(old_value)
-        
-        # Write to file if auto-save is enabled
-        if self.ui.checkBox_auto_save_log.isChecked() and self.log_file_handle:
-            try:
-                plain_message = f"[{timestamp}] [{msg_type}] {message}\n"
-                self.log_file_handle.write(plain_message)
-                self.log_file_handle.flush()  # Ensure immediate write
-            except Exception as e:
-                logger.error(f"Failed to write to log file: {e}")
+        """Delegate to log_manager."""
+        self.log_manager.log_message(message, msg_type)
         
     def log_received_message(self, data: bytes):
-        """
-        Log received UDS message.
-        
-        Args:
-            data: Received data as bytes
-        """
-        hex_str = ' '.join(f'{b:02X}' for b in data)
-        self.log_message(f"RX: {hex_str}", "RECV")
+        """Delegate to log_manager."""
+        self.log_manager.log_received_message(data)
         
     def log_error(self, error: str):
-        """
-        Log error message.
-        
-        Args:
-            error: Error message
-        """
-        self.log_message(error, "ERROR")
+        """Delegate to log_manager."""
+        self.log_manager.log_error(error)
         
     def log_warning(self, warning: str):
-        """
-        Log warning message.
-        
-        Args:
-            warning: Warning message
-        """
-        self.log_message(warning, "WARNING")
+        """Delegate to log_manager."""
+        self.log_manager.log_warning(warning)
 
     def _connect_doip(self, config: uiData_Config) -> dict:
         """Connect to DoIP device (runs in worker thread)."""
@@ -1683,92 +1533,25 @@ class MainWindow(QMainWindow):
     
     # ==================== Log Auto-Save Methods ====================
     
-    def _ensure_log_directory(self):
-        """Ensure log directory exists."""
-        if not os.path.exists(LOG_DIR):
-            try:
-                os.makedirs(LOG_DIR)
-                logger.info(f"Created log directory: {LOG_DIR}")
-            except Exception as e:
-                logger.error(f"Failed to create log directory: {e}")
-    
-    def _init_log_file_path(self):
-        """Initialize log file path with timestamp."""
-        timestamp          = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename           = f"session_{timestamp}.log"
-        self.log_file_path = os.path.join(LOG_DIR, filename)
-        self.ui.lineEdit_log_path.setText(self.log_file_path)
-    
-    def _open_log_file(self):
-        """Open log file for writing."""
-        try:
-            if self.log_file_handle:
-                self._close_log_file()
-            
-            # Ensure directory exists
-            log_dir = os.path.dirname(self.log_file_path)
-            if not os.path.exists(log_dir):
-                os.makedirs(log_dir)
-            
-            self.log_file_handle = open(self.log_file_path, 'a', encoding='utf-8')
-            logger.info(f"Opened log file: {self.log_file_path}")
-            
-            # Write header
-            header  = f"=== DoIP Diagnostic Session Log ===\n"
-            header += f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-            header += f"{'='*50}\n\n"
-            self.log_file_handle.write(header)
-            self.log_file_handle.flush()
-            
-            return True
-            
-        except Exception as e:
-            logger.error(f"Failed to open log file: {e}")
-            QMessageBox.warning(
-                self,
-                "Log File Error",
-                f"Failed to open log file:\n{self.log_file_path}\n\nError: {e}"
-            )
-            return False
-    
-    def _close_log_file(self):
-        """Close log file if open."""
-        if self.log_file_handle:
-            try:
-                # Write footer
-                footer  = f"\n{'='*50}\n"
-                footer += f"Ended: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-                footer += f"=== End of Log ===\n"
-                self.log_file_handle.write(footer)
-                
-                self.log_file_handle.close()
-                self.log_file_handle = None
-                logger.info("Closed log file")
-            except Exception as e:
-                logger.error(f"Failed to close log file: {e}")
-    
     def on_auto_scroll_log_toggled(self, checked: bool):
         """Handle auto scroll checkbox toggle."""
         logger.debug(f"Auto scroll: {'enabled' if checked else 'disabled'}")
     
     def on_auto_save_log_toggled(self, checked: bool):
-        """Handle auto-save log checkbox toggle."""
+        """Handle auto-save log checkbox toggle - delegate to log_manager."""
+        self.log_manager.on_auto_save_toggled(checked)
         if checked:
-            # Open log file
-            if self._open_log_file():
-                self.log_message(f"Auto-save log enabled: {self.log_file_path}", "INFO")
-            else:
-                # Failed to open, uncheck the checkbox
-                self.ui.checkBox_auto_save_log.setChecked(False)
+            self.log_message(f"Auto-save log enabled: {self.log_manager.log_file_path}", "INFO")
         else:
-            # Close log file
-            self._close_log_file()
             self.log_message("Auto-save log disabled", "INFO")
     
     def on_browse_log_path(self):
         """Handle browse log path button click."""
+        from utils.config import DATA_DIR
+        LOG_DIR = os.path.join(os.path.dirname(DATA_DIR), ".log")
+        
         # Get initial directory
-        initial_dir = os.path.dirname(self.log_file_path) if self.log_file_path else LOG_DIR
+        initial_dir = os.path.dirname(self.log_manager.log_file_path) if self.log_manager.log_file_path else LOG_DIR
         
         filename, _ = QFileDialog.getSaveFileName(
             self,
@@ -1778,19 +1561,7 @@ class MainWindow(QMainWindow):
         )
         
         if filename:
-            # Close current file if open
-            was_enabled = self.ui.checkBox_auto_save_log.isChecked()
-            if was_enabled:
-                self._close_log_file()
-            
-            # Update path
-            self.log_file_path = filename
-            self.ui.lineEdit_log_path.setText(filename)
-            
-            # Reopen if was enabled
-            if was_enabled:
-                self._open_log_file()
-            
+            self.log_manager.set_log_file_path(filename)
             self.log_message(f"Log file path updated: {filename}", "INFO")
     
     # ===== Periodic Sending Methods =====
@@ -2028,18 +1799,6 @@ class MainWindow(QMainWindow):
             self.messages = new_messages
             self.save_messages()
             self.log_message("Message order updated", "INFO")
-
-class WorkerThread(QThread):
-    finished = pyqtSignal(object)
-
-    def __init__(self, function, *args):
-        super().__init__()
-        self.function = function
-        self.args     = args
-
-    def run(self):
-        result = self.function(*self.args)
-        self.finished.emit(result)
 
 def run():
     """Run the application."""

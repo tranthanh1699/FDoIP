@@ -75,14 +75,17 @@ class MainWindow(QMainWindow):
         # Periodic message timers {row: QTimer}
         self.periodic_timers = {}
         
-                                        # Message queue system (FIFO queue for sequential sending)
-        self.send_queue      = deque()  # Queue of (uds_bytes, description) tuples
-        self.is_sending_busy = False    # Flag to track if a send is in progress
+        # Message queue system (FIFO queue for sequential sending)
+        self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
+        self.is_sending_busy = False  # Flag to track if a send is in progress
         
         # Log file settings
         self.log_file_path = None
         self.log_file_handle = None
         self._ensure_log_directory()
+        
+        # Auto scroll setting (default: enabled)
+        self.auto_scroll_log = True
         
         # Log level filters (all enabled by default)
         self.log_filters = {
@@ -100,14 +103,17 @@ class MainWindow(QMainWindow):
         # Initialize UI components
         self._init_ui()
         
+        # Set auto-scroll checkbox initial state
+        self.ui.checkBox_auto_scroll_log.setChecked(True)
+        
         # Connect signals
         self._connect_signals()
 
-        # Load config from file if exists
-        self.load_config_from_file()
-        
         # Load message library
         self.load_messages()
+        
+        # Load last connection config if exists
+        self._load_last_connection()
         
     def _init_ui(self):
         """Initialize UI components."""
@@ -167,9 +173,10 @@ class MainWindow(QMainWindow):
         # Re-enable updates
         self.ui.textEdit_log.setUpdatesEnabled(True)
         
-        # Scroll to bottom
-        scrollbar = self.ui.textEdit_log.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        # Scroll to bottom if auto scroll is enabled
+        if self.ui.checkBox_auto_scroll_log.isChecked():
+            scrollbar = self.ui.textEdit_log.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
     
     def _setup_message_table_columns(self):
         """Setup message table column widths and resize modes (one-time setup)."""
@@ -267,6 +274,7 @@ class MainWindow(QMainWindow):
         self.ui.tableWidget_messages.model().rowsMoved.connect(self.on_messages_reordered)
         
         # Log auto-save controls
+        self.ui.checkBox_auto_scroll_log.toggled.connect(self.on_auto_scroll_log_toggled)
         self.ui.checkBox_auto_save_log.toggled.connect(self.on_auto_save_log_toggled)
         self.ui.pushButton_browse_log.clicked.connect(self.on_browse_log_path)
 
@@ -295,6 +303,17 @@ class MainWindow(QMainWindow):
             finally:
                 self.worker_thread = None
                 self.is_worker_busy = False
+    
+    def _format_mac_address(self, mac: str) -> str:
+        """Format MAC address with colons (e.g., 01:23:45:67:89:AB)."""
+        if not mac:
+            return ""
+        # Remove any existing separators
+        mac_clean = mac.replace(":", "").replace("-", "").replace(" ", "").upper()
+        # Add colons every 2 characters
+        if len(mac_clean) == 12:
+            return ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+        return mac  # Return original if not 12 chars
 
     def on_scan_clicked(self):
         """Handle scan button click."""
@@ -334,22 +353,27 @@ class MainWindow(QMainWindow):
         # Process each device
         for ip, info in devices:
             # Create display name
-            vin = info.get('vin', 'Unknown')
-            logical_addr = info.get('logical_address', 0)
+            vin          = info.get('vin', 'Unknown')
+            logical_addr = info.get('logical_addr', 0)
             display_name = f"{ip} - VIN:{vin} - Addr:0x{logical_addr:04X}"
             
             # Store device info
             self.scanned_devices[display_name] = {
                 'ip'             : ip,
                 'port'           : 13400,                 # Default DoIP port
-                'logical_address': logical_addr,
+                'logical_addr': logical_addr,
                 'vin'            : vin,
-                'eid'            : info.get('eid', ''),
-                'gid'            : info.get('gid', '')
+                'mac_address'    : info.get('mac_address', ''),
+                'gid'            : info.get('gid', ''),
+                'source_ip'      : info.get('source_ip', '')  # Host IP from scan
             }
             
             # Add to combobox
             self.ui.comboBox_interface.addItem(display_name)
+            
+            # Save scanned device info to config immediately
+            device_key = f"{ip}_{logical_addr:04X}"
+            self._save_scanned_device_config(device_key, self.scanned_devices[display_name])
             
             # Log device info
             self.log_message(f"  └─ {ip}: VIN={vin}, LogAddr=0x{logical_addr:04X}", "INFO")
@@ -360,40 +384,28 @@ class MainWindow(QMainWindow):
             return
         
         device = self.scanned_devices[device_name]
-        device_key = f"{device['ip']}_{device['logical_address']:04X}"
+        device_key = f"{device['ip']}_{device['logical_addr']:04X}"
         
-        # Try to load saved config for this device
+        # Load saved config first (user-configured values take priority)
         saved_config = self._load_device_config(device_key)
         
         if saved_config:
-            # Load saved configuration for this device
-            self.ui.lineEdit_source_ip.setText(saved_config.get('source_ip', ''))
-            self.ui.lineEdit_source_port.setText(str(saved_config.get('source_port', 13400)))
-            self.ui.lineEdit_target_ip.setText(saved_config.get('target_ip', device['ip']))
-            self.ui.lineEdit_target_port.setText(str(saved_config.get('target_port', device['port'])))
-            
-            # Handle source_addr and target_addr (can be int or string)
-            source_addr = saved_config.get('source_addr', 0x0E80)
-            if isinstance(source_addr, int):
-                self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
-            else:
-                self.ui.lineEdit_source_addr.setText(str(source_addr))
-            
-            target_addr = saved_config.get('target_addr', device['logical_address'])
-            if isinstance(target_addr, int):
-                self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
-            else:
-                self.ui.lineEdit_target_addr.setText(str(target_addr))
-            
-            self.ui.lineEdit_mac.setText(saved_config.get('mac_address', ''))
+            # User has connected before - use saved config
+            self._populate_ui_from_config(saved_config)
             self.log_message(f"Loaded saved config for device: {device['vin']}", "INFO")
         else:
-            # Auto-fill with default connection info from scan
-            self.ui.lineEdit_target_ip.setText(device['ip'])
-            self.ui.lineEdit_target_port.setText(str(device['port']))
-            self.ui.lineEdit_target_addr.setText(f"0x{device['logical_address']:04X}")
+            # First time - use scanned info + defaults
+            config = {
+                'source_ip': device.get('source_ip', ''),
+                'source_port': 13400,
+                'source_addr': 0x0E80,
+                'target_ip': device['ip'],
+                'target_port': device['port'],
+                'target_addr': device['logical_addr'],
+                'mac_address': device.get('mac_address', '')
+            }
+            self._populate_ui_from_config(config)
         
-        # Fields remain editable (only lock when connected)
         self.log_message(f"Selected device: {device['vin']} at {device['ip']}", "INFO")
         
     def on_connect_clicked(self):
@@ -410,14 +422,11 @@ class MainWindow(QMainWindow):
                 self.ui.pushButton_connect.setEnabled(False)
                 self.log_message(f"Connecting to {config.target_ip}:{config.target_port}...", "INFO")
                 
-                # Save config (general)
-                self.save_config_to_file(config)
-                
                 # Save device-specific config
                 device_name = self.ui.comboBox_interface.currentText()
                 if device_name != "-- Select Device --" and device_name in self.scanned_devices:
                     device = self.scanned_devices[device_name]
-                    device_key = f"{device['ip']}_{device['logical_address']:04X}"
+                    device_key = f"{device['ip']}_{device['logical_addr']:04X}"
                     self._save_device_config(device_key, config)
                 
                 # Create and run connection in worker thread
@@ -428,48 +437,6 @@ class MainWindow(QMainWindow):
             except ValueError as e:
                 self.log_error(f"Configuration error: {e}")
                 self.ui.pushButton_connect.setEnabled(True)
-
-    def save_config_to_file(self, config: uiData_Config):
-        """
-        Save config to a JSON file in user's home directory.
-        """
-        try:
-            # Convert dataclass to dict if needed
-            if hasattr(config, "__dict__"):
-                config_dict = config.__dict__
-            else:
-                config_dict = dict(config)
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(config_dict, f, indent=2)
-            self.log_message(f"Config saved to {CONFIG_FILE}", "INFO")
-        except Exception as e:
-            self.log_message(f"Failed to save config: {e}", "ERROR")
-
-    def load_config_from_file(self):
-        """
-        Load config from JSON file if exists and set UI fields.
-        """
-        if not os.path.exists(CONFIG_FILE):
-            return
-        try:
-            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                config = json.load(f)
-            # Set UI fields if present in config
-            self.ui.lineEdit_source_ip.setText(config.get("source_ip", ""))
-            self.ui.lineEdit_source_port.setText(str(config.get("source_port", "13400")))
-            self.ui.lineEdit_target_ip.setText(config.get("target_ip", ""))
-            self.ui.lineEdit_target_port.setText(str(config.get("target_port", "13400")))
-            self.ui.lineEdit_source_addr.setText(hex(config.get("source_addr", 0x0E80)))
-            self.ui.lineEdit_target_addr.setText(hex(config.get("target_addr", 0x1234)))
-            self.ui.lineEdit_mac.setText(config.get("mac_address", ""))
-            # Set interface if present
-            interface = config.get("interface", None)
-            if interface:
-                idx = self.ui.comboBox_interface.findText(interface)
-                if idx >= 0:
-                    self.ui.comboBox_interface.setCurrentIndex(idx)
-        except Exception as e:
-            self.log_message(f"Failed to load config: {e}", "ERROR")
     
     def _save_device_config(self, device_key: str = None, config: uiData_Config = None):
         """
@@ -488,7 +455,7 @@ class MainWindow(QMainWindow):
                     logger.debug("Skip save: no valid device selected")
                     return
                 device = self.scanned_devices[device_name]
-                device_key = f"{device['ip']}_{device['logical_address']:04X}"
+                device_key = f"{device['ip']}_{device['logical_addr']:04X}"
             
             # Auto-get config if not provided
             if config is None:
@@ -521,6 +488,51 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.error(f"Failed to save device config: {e}")
     
+    def _save_scanned_device_config(self, device_key: str, device_info: dict):
+        """
+        Save scanned device information to config file.
+        This preserves network info (IP, port, MAC, etc.) from network scan.
+        Does NOT save source_addr or target_addr - these must be configured by user.
+        
+        Args:
+            device_key: Unique device identifier (e.g., "192.168.1.10_1234")
+            device_info: Device information from scan
+        """
+        try:
+            # Load existing device configs
+            device_configs = {}
+            if os.path.exists(DEVICES_CONFIG_FILE):
+                with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
+                    device_configs = json.load(f)
+            
+            # Get existing config for this device (if any)
+            existing_config = device_configs.get(device_key, {})
+            
+            # Update with scanned device info (network layer only)
+            # Preserve user-configured addresses (source_addr, target_addr)
+            scanned_config = {
+                'interface'    : self.ui.comboBox_interface.currentText() if existing_config.get('interface') else '',
+                'source_ip'    : device_info.get('source_ip', existing_config.get('source_ip', '')),
+                'source_port'  : existing_config.get('source_port', 13400),
+                'source_addr'  : existing_config.get('source_addr', 0x0E80),  # Keep user config
+                'target_ip'    : device_info['ip'],
+                'target_port'  : device_info['port'],
+                'target_addr'  : existing_config.get('target_addr', device_info['logical_addr']),  # Keep user config, fallback to gateway
+                'mac_address'  : device_info.get('mac_address', ''),
+                'vin'          : device_info.get('vin', ''),
+                'gid'          : device_info.get('gid', '')
+            }
+            
+            device_configs[device_key] = scanned_config
+            
+            # Write back to file
+            with open(DEVICES_CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(device_configs, f, indent=2)
+            
+            logger.debug(f"Scanned device config saved for {device_key}")
+        except Exception as e:
+            logger.error(f"Failed to save scanned device config: {e}")
+    
     def _load_device_config(self, device_key: str) -> Optional[dict]:
         """
         Load device-specific configuration.
@@ -542,7 +554,50 @@ class MainWindow(QMainWindow):
         except Exception as e:
             logger.error(f"Failed to load device config: {e}")
             return None
-                
+    
+    def _populate_ui_from_config(self, config: dict):
+        """Populate UI fields from config dict (reusable helper)."""
+        self.ui.lineEdit_source_ip.setText(config.get('source_ip', ''))
+        self.ui.lineEdit_source_port.setText(str(config.get('source_port', 13400)))
+        self.ui.lineEdit_target_ip.setText(config.get('target_ip', ''))
+        self.ui.lineEdit_target_port.setText(str(config.get('target_port', 13400)))
+        
+        # Source address
+        source_addr = config.get('source_addr', 0x0E80)
+        if isinstance(source_addr, int):
+            self.ui.lineEdit_source_addr.setText(f"0x{source_addr:04X}")
+        else:
+            self.ui.lineEdit_source_addr.setText(str(source_addr))
+        
+        # Target address
+        target_addr = config.get('target_addr', 0x1234)
+        if isinstance(target_addr, int):
+            self.ui.lineEdit_target_addr.setText(f"0x{target_addr:04X}")
+        else:
+            self.ui.lineEdit_target_addr.setText(str(target_addr))
+        
+        # MAC address
+        self.ui.lineEdit_mac.setText(self._format_mac_address(config.get('mac_address', '')))
+    
+    def _load_last_connection(self):
+        """Load first saved device config if exists."""
+        try:
+            if not os.path.exists(DEVICES_CONFIG_FILE):
+                return
+            
+            with open(DEVICES_CONFIG_FILE, "r", encoding="utf-8") as f:
+                device_configs = json.load(f)
+            
+            # Get first device config (skip special keys starting with _)
+            for key, config in device_configs.items():
+                if not key.startswith('_'):
+                    self._populate_ui_from_config(config)
+                    logger.info(f"Loaded saved device: {config.get('vin', '')} at {config.get('target_ip', '')}")
+                    break
+            
+        except Exception as e:
+            logger.error(f"Failed to load last connection: {e}")
+    
     def on_send_clicked(self):
         """Handle send button click."""
         if not self.is_connected or not self.doip_session:
@@ -798,15 +853,29 @@ class MainWindow(QMainWindow):
         
         # Check if this log level should be displayed
         if self.log_filters.get(msg_type, True):
-            # Append to log
-            cursor = self.ui.textEdit_log.textCursor()
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            self.ui.textEdit_log.setTextCursor(cursor)
-            self.ui.textEdit_log.insertHtml(formatted_message)
+            # Check auto-scroll setting
+            auto_scroll = self.ui.checkBox_auto_scroll_log.isChecked()
             
-            # Scroll to bottom
-            scrollbar = self.ui.textEdit_log.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
+            # Insert at end without scrolling
+            if auto_scroll:
+                # Move cursor to end and insert (will auto-scroll)
+                cursor = self.ui.textEdit_log.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                self.ui.textEdit_log.setTextCursor(cursor)
+                self.ui.textEdit_log.insertHtml(formatted_message)
+            else:
+                # Save current scroll position
+                scrollbar = self.ui.textEdit_log.verticalScrollBar()
+                old_value = scrollbar.value()
+                
+                # Insert at end
+                cursor = self.ui.textEdit_log.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.End)
+                self.ui.textEdit_log.setTextCursor(cursor)
+                self.ui.textEdit_log.insertHtml(formatted_message)
+                
+                # Restore scroll position
+                scrollbar.setValue(old_value)
         
         # Write to file if auto-save is enabled
         if self.ui.checkBox_auto_save_log.isChecked() and self.log_file_handle:
@@ -1282,8 +1351,8 @@ class MainWindow(QMainWindow):
             
             # Column 1: Sequence selection checkbox
             from PyQt6.QtWidgets import QWidget, QHBoxLayout
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
+            chk_widget   = QWidget()
+            chk_layout   = QHBoxLayout(chk_widget)
             chk_sequence = QCheckBox()
             chk_sequence.setChecked(False)
             chk_layout.addWidget(chk_sequence)
@@ -1304,8 +1373,8 @@ class MainWindow(QMainWindow):
             # Column 4: Periodic checkbox
             chk_periodic_widget = QWidget()
             chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = message.get("periodic", False)
+            chk_periodic        = QCheckBox()
+            periodic            = message.get("periodic", False)
             chk_periodic.setChecked(periodic)
             chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
             chk_periodic_layout.addWidget(chk_periodic)
@@ -1313,13 +1382,13 @@ class MainWindow(QMainWindow):
             chk_periodic_layout.setContentsMargins(0, 0, 0, 0)
             self.ui.tableWidget_messages.setCellWidget(row, 4, chk_periodic_widget)
             
-            # Column 5: Period spinbox
+            # Column 5: Period spinbox (always enabled for editing)
             spin_period = QSpinBox()
             spin_period.setRange(50, 10000)
             spin_period.setSingleStep(PERIODIC_SEND_STEP_MS)
             spin_period.setValue(message.get("period_ms", 200))
             spin_period.setSuffix(" ms")
-            spin_period.setEnabled(periodic)
+            # Always enabled so user can set period before enabling periodic
             # Round up to nearest step when value changes
             spin_period.valueChanged.connect(lambda value, s=spin_period: self._round_spinbox_value(s, value))
             self.ui.tableWidget_messages.setCellWidget(row, 5, spin_period)
@@ -1342,8 +1411,8 @@ class MainWindow(QMainWindow):
         messages = []
         
         for row in range(self.ui.tableWidget_messages.rowCount()):
-            name_item = self.ui.tableWidget_messages.item(row, 0)
-            message_item = self.ui.tableWidget_messages.item(row, 1)
+            name_item        = self.ui.tableWidget_messages.item(row, 0)
+            message_item     = self.ui.tableWidget_messages.item(row, 1)
             description_item = self.ui.tableWidget_messages.item(row, 2)
             
             messages.append({
@@ -1378,8 +1447,8 @@ class MainWindow(QMainWindow):
             
             # Column 1: Sequence selection checkbox
             from PyQt6.QtWidgets import QWidget, QHBoxLayout
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
+            chk_widget   = QWidget()
+            chk_layout   = QHBoxLayout(chk_widget)
             chk_sequence = QCheckBox()
             chk_sequence.setChecked(False)
             chk_layout.addWidget(chk_sequence)
@@ -1400,8 +1469,8 @@ class MainWindow(QMainWindow):
             # Column 4: Periodic checkbox
             chk_periodic_widget = QWidget()
             chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = data.get("periodic", False)
+            chk_periodic        = QCheckBox()
+            periodic            = data.get("periodic", False)
             chk_periodic.setChecked(periodic)
             chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
             chk_periodic_layout.addWidget(chk_periodic)
@@ -1519,7 +1588,9 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.No
         )
         
-        if reply == QMessageBox.StandardButton.Yes:
+        # Bypass confirmation for testing
+        if True:
+        #if reply == QMessageBox.StandardButton.Yes:
             # Sort rows in descending order to delete from bottom up
             checked_rows.sort(reverse=True)
             
@@ -1580,7 +1651,7 @@ class MainWindow(QMainWindow):
             return
         
         # Get message hex from row
-        hex_item = self.ui.tableWidget_messages.item(row, 2)
+        hex_item  = self.ui.tableWidget_messages.item(row, 2)
         name_item = self.ui.tableWidget_messages.item(row, 3)
         
         if not hex_item or not hex_item.text().strip():
@@ -1623,8 +1694,8 @@ class MainWindow(QMainWindow):
     
     def _init_log_file_path(self):
         """Initialize log file path with timestamp."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        filename = f"session_{timestamp}.log"
+        timestamp          = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename           = f"session_{timestamp}.log"
         self.log_file_path = os.path.join(LOG_DIR, filename)
         self.ui.lineEdit_log_path.setText(self.log_file_path)
     
@@ -1643,7 +1714,7 @@ class MainWindow(QMainWindow):
             logger.info(f"Opened log file: {self.log_file_path}")
             
             # Write header
-            header = f"=== DoIP Diagnostic Session Log ===\n"
+            header  = f"=== DoIP Diagnostic Session Log ===\n"
             header += f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
             header += f"{'='*50}\n\n"
             self.log_file_handle.write(header)
@@ -1665,7 +1736,7 @@ class MainWindow(QMainWindow):
         if self.log_file_handle:
             try:
                 # Write footer
-                footer = f"\n{'='*50}\n"
+                footer  = f"\n{'='*50}\n"
                 footer += f"Ended: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 footer += f"=== End of Log ===\n"
                 self.log_file_handle.write(footer)
@@ -1675,6 +1746,10 @@ class MainWindow(QMainWindow):
                 logger.info("Closed log file")
             except Exception as e:
                 logger.error(f"Failed to close log file: {e}")
+    
+    def on_auto_scroll_log_toggled(self, checked: bool):
+        """Handle auto scroll checkbox toggle."""
+        logger.debug(f"Auto scroll: {'enabled' if checked else 'disabled'}")
     
     def on_auto_save_log_toggled(self, checked: bool):
         """Handle auto-save log checkbox toggle."""

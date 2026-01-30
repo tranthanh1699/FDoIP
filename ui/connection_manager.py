@@ -50,7 +50,7 @@ class ConnectionManager(QObject):
     scan_started = pyqtSignal()
     scan_finished = pyqtSignal(int)  # device count
     device_selected = pyqtSignal(str)  # device name
-    connected = pyqtSignal()
+    connected = pyqtSignal(object)  # DoIPSession object
     disconnected = pyqtSignal()
     connection_failed = pyqtSignal(str)  # error message
     log_message = pyqtSignal(str, str)  # message, msg_type
@@ -356,7 +356,7 @@ class ConnectionManager(QObject):
                 "QPushButton { background-color: #f44336; color: white; font-weight: bold; }"
             )
             
-            self.connected.emit()
+            self.connected.emit(self.doip_session)
         else:
             self.log_message.emit(result["error"], "ERROR")
             self.connection_failed.emit(result["error"])

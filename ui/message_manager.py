@@ -50,25 +50,25 @@ class MessageManager(QObject):
     """
     
     # Signals
-    log_message = pyqtSignal(str, str)  # message, type (INFO/ERROR/WARNING)
+    log_message  = pyqtSignal(str, str)    # message, type (INFO/ERROR/WARNING)
     send_message = pyqtSignal(bytes, str)  # uds_bytes, description
     
     def __init__(
         self,
-        message_table: QTableWidget,
-        add_button: QPushButton,
-        edit_button: QPushButton,
-        delete_button: QPushButton,
-        send_sequence_button: QPushButton,
-        default_session_button: QPushButton,
-        extended_session_button: QPushButton,
+        message_table             : QTableWidget,
+        add_button                : QPushButton,
+        edit_button               : QPushButton,
+        delete_button             : QPushButton,
+        send_sequence_button      : QPushButton,
+        default_session_button    : QPushButton,
+        extended_session_button   : QPushButton,
         programming_session_button: QPushButton,
-        tester_present_button: QPushButton,
-        keep_session_checkbox: QCheckBox,
-        security_unlock_button: QPushButton,
-        security_level_combo: QComboBox,
-        is_connected_callback: Callable[[], bool],
-        is_busy_callback: Callable[[], bool]
+        tester_present_button     : QPushButton,
+        keep_session_checkbox     : QCheckBox,
+        security_unlock_button    : QPushButton,
+        security_level_combo      : QComboBox,
+        is_connected_callback     : Callable[[], bool],
+        is_busy_callback          : Callable[[], bool]
     ):
         """Initialize message manager.
         
@@ -91,22 +91,22 @@ class MessageManager(QObject):
         super().__init__()
         
         # UI widgets
-        self.message_table = message_table
-        self.add_button = add_button
-        self.edit_button = edit_button
-        self.delete_button = delete_button
-        self.send_sequence_button = send_sequence_button
-        self.default_session_button = default_session_button
-        self.extended_session_button = extended_session_button
+        self.message_table              = message_table
+        self.add_button                 = add_button
+        self.edit_button                = edit_button
+        self.delete_button              = delete_button
+        self.send_sequence_button       = send_sequence_button
+        self.default_session_button     = default_session_button
+        self.extended_session_button    = extended_session_button
         self.programming_session_button = programming_session_button
-        self.tester_present_button = tester_present_button
-        self.keep_session_checkbox = keep_session_checkbox
-        self.security_unlock_button = security_unlock_button
-        self.security_level_combo = security_level_combo
+        self.tester_present_button      = tester_present_button
+        self.keep_session_checkbox      = keep_session_checkbox
+        self.security_unlock_button     = security_unlock_button
+        self.security_level_combo       = security_level_combo
         
         # Callbacks
         self.is_connected = is_connected_callback
-        self.is_busy = is_busy_callback
+        self.is_busy      = is_busy_callback
         
         # Message library storage
         self.messages = []
@@ -223,28 +223,28 @@ class MessageManager(QObject):
         """Create default message templates."""
         self.messages = [
             {
-                "name": "Read VIN",
-                "message": "22 F1 90",
+                "name"       : "Read VIN",
+                "message"    : "22 F1 90",
                 "description": "Read Vehicle Identification Number (DID F190)"
             },
             {
-                "name": "Read ECU Serial Number",
-                "message": "22 F1 8C",
+                "name"       : "Read ECU Serial Number",
+                "message"    : "22 F1 8C",
                 "description": "Read ECU Serial Number (DID F18C)"
             },
             {
-                "name": "Read ECU Software Version",
-                "message": "22 F1 95",
+                "name"       : "Read ECU Software Version",
+                "message"    : "22 F1 95",
                 "description": "Read ECU Software Version Number (DID F195)"
             },
             {
-                "name": "Tester Present",
-                "message": "3E 00",
+                "name"       : "Tester Present",
+                "message"    : "3E 00",
                 "description": "Keep session alive"
             },
             {
-                "name": "Read DTCs",
-                "message": "19 02 AF",
+                "name"       : "Read DTCs",
+                "message"    : "19 02 AF",
                 "description": "Read DTC by status mask (0xAF)"
             },
         ]
@@ -269,8 +269,8 @@ class MessageManager(QObject):
             self.message_table.setCellWidget(row, 0, btn_send)
             
             # Column 1: Sequence selection checkbox
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
+            chk_widget   = QWidget()
+            chk_layout   = QHBoxLayout(chk_widget)
             chk_sequence = QCheckBox()
             chk_sequence.setChecked(False)
             chk_layout.addWidget(chk_sequence)
@@ -291,8 +291,8 @@ class MessageManager(QObject):
             # Column 4: Periodic checkbox
             chk_periodic_widget = QWidget()
             chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = message.get("periodic", False)
+            chk_periodic        = QCheckBox()
+            periodic            = message.get("periodic", False)
             chk_periodic.setChecked(periodic)
             chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
             chk_periodic_layout.addWidget(chk_periodic)
@@ -340,8 +340,8 @@ class MessageManager(QObject):
             self.message_table.setCellWidget(row, 0, btn_send)
             
             # Column 1: Sequence checkbox
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
+            chk_widget   = QWidget()
+            chk_layout   = QHBoxLayout(chk_widget)
             chk_sequence = QCheckBox()
             chk_sequence.setChecked(False)
             chk_layout.addWidget(chk_sequence)
@@ -362,8 +362,8 @@ class MessageManager(QObject):
             # Column 4: Periodic checkbox
             chk_periodic_widget = QWidget()
             chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = data.get("periodic", False)
+            chk_periodic        = QCheckBox()
+            periodic            = data.get("periodic", False)
             chk_periodic.setChecked(periodic)
             chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
             chk_periodic_layout.addWidget(chk_periodic)
@@ -571,12 +571,12 @@ class MessageManager(QObject):
         # Update data and repopulate table to restore all widgets
         if new_messages and len(new_messages) == len(self.messages):
             self.messages = new_messages
-            self.populate_message_table()  # Repopulate to restore widgets
+            self._populate_message_table()  # Repopulate to restore widgets
             self.save_messages()
             self.log_message.emit("Message order updated", "INFO")
         else:
             # If mismatch, restore original order
-            self.populate_message_table()
+            self._populate_message_table()
             self.log_message.emit("Failed to reorder messages - restoring original order", "ERROR")
     
     # ==================== Periodic Sending Methods ====================

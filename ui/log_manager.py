@@ -35,10 +35,10 @@ class LogManager:
     """
     
     def __init__(self, text_edit: QTextEdit, 
-                 filter_checkboxes: Dict[str, QCheckBox],
-                 auto_scroll_checkbox: QCheckBox, 
-                 auto_save_checkbox: QCheckBox,
-                 log_path_line_edit: QLineEdit) -> None:
+                 filter_checkboxes   : Dict[str, QCheckBox],
+                 auto_scroll_checkbox: QCheckBox,
+                 auto_save_checkbox  : QCheckBox,
+                 log_path_line_edit  : QLineEdit) -> None  : 
         """Initialize log manager.
         
         Args:
@@ -48,18 +48,18 @@ class LogManager:
             auto_save_checkbox: Checkbox for auto-save control
             log_path_line_edit: LineEdit showing log file path
         """
-        self.text_edit = text_edit
-        self.filter_checkboxes = filter_checkboxes
+        self.text_edit            = text_edit
+        self.filter_checkboxes    = filter_checkboxes
         self.auto_scroll_checkbox = auto_scroll_checkbox
-        self.auto_save_checkbox = auto_save_checkbox
-        self.log_path_line_edit = log_path_line_edit
+        self.auto_save_checkbox   = auto_save_checkbox
+        self.log_path_line_edit   = log_path_line_edit
         
         # Log level filters (all enabled by default)
         self.log_filters = {
-            "INFO": True,
-            "SEND": True,
-            "RECV": True,
-            "ERROR": True,
+            "INFO"   : True,
+            "SEND"   : True,
+            "RECV"   : True,
+            "ERROR"  : True,
             "WARNING": True
         }
         
@@ -73,11 +73,11 @@ class LogManager:
         
         # Color map for message types
         self.color_map = {
-            "INFO": "#808080",    # Gray
-            "SEND": "#2196F3",    # Blue
-            "RECV": "#4CAF50",    # Green
-            "ERROR": "#f44336",   # Red
-            "WARNING": "#FF9800"  # Orange
+            "INFO"   : "#808080",   # Gray
+            "SEND"   : "#2196F3",   # Blue
+            "RECV"   : "#4CAF50",   # Green
+            "ERROR"  : "#f44336",   # Red
+            "WARNING": "#FF9800"    # Orange
         }
         
         # Connect filter checkbox signals
@@ -234,7 +234,7 @@ class LogManager:
     
     def _init_log_file_path(self) -> None:
         """Initialize log file path with timestamp."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp          = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.log_file_path = os.path.join(LOG_DIR, f"session_{timestamp}.log")
         self.log_path_line_edit.setText(self.log_file_path)
         logger.debug(f"Log file path initialized: {self.log_file_path}")
@@ -312,5 +312,37 @@ class LogManager:
         """
         if checked:
             self.open_log_file()
+            logger.info(f"Auto-save log enabled: {self.log_file_path}")
         else:
             self.close_log_file()
+            logger.info("Auto-save log disabled")
+    
+    def on_auto_scroll_toggled(self, checked: bool) -> None:
+        """Handle auto-scroll checkbox toggle.
+        
+        Args:
+            checked: New checked state
+        """
+        logger.debug(f"Auto scroll: {'enabled' if checked else 'disabled'}")
+    
+    def on_browse_log_path(self, parent_window) -> None:
+        """Handle browse log path button click.
+        
+        Args:
+            parent_window: Parent window for file dialog
+        """
+        from PyQt6.QtWidgets import QFileDialog
+        
+        # Get initial directory
+        initial_dir = os.path.dirname(self.log_file_path) if self.log_file_path else LOG_DIR
+        
+        filename, _ = QFileDialog.getSaveFileName(
+            parent_window,
+            "Select Log File",
+            os.path.join(initial_dir, f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"),
+            "Log Files (*.log);;All Files (*)"
+        )
+        
+        if filename:
+            self.set_log_file_path(filename)
+            logger.info(f"Log file path updated: {filename}")

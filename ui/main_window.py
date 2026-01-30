@@ -134,33 +134,6 @@ class MainWindow(QMainWindow):
         
         # Add status
         self.statusBar().showMessage("Ready")
-
-    def _on_test_clicked(self):
-        """
-        Call external exe with 4 hex args, capture output, and log result.
-        """
-        import subprocess
-        exe_path = os.path.join(SECA_TOOL_DIR, "key_caculator.exe")
-        hex_args = ["0x11", "0x22", "0x33", "0x44"]
-        try:
-            # Run the exe, pass args as command line input
-            proc = subprocess.Popen(
-                [exe_path],
-                stdin  = subprocess.PIPE,
-                stdout = subprocess.PIPE,
-                stderr = subprocess.PIPE,
-                text   = True
-            )
-            # Join args with space/newline as required by your exe
-            input_str = ' '.join(hex_args) + "\n"
-            out, err = proc.communicate(input=input_str, timeout=10)
-            
-            if proc.returncode != 0:
-                self.log_message(f"EXE error: {err.strip()}", "ERROR")
-            else:
-                self.log_message(f"EXE output: {out.strip()}", "INFO")
-        except Exception as e:
-            self.log_message(f"Failed to run exe: {e}", "ERROR")
         
     def _connect_signals(self):
         """Connect UI signals to slots."""
@@ -175,9 +148,6 @@ class MainWindow(QMainWindow):
         self.ui.actionSave_Log.triggered.connect(self.on_save_log)
         self.ui.actionExit.triggered.connect(self.close)
         self.ui.actionAbout.triggered.connect(self.on_about)
-        
-        # Test button
-        self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
         
         # Log auto-save controls
         self.ui.checkBox_auto_scroll_log.toggled.connect(self.on_auto_scroll_log_toggled)
@@ -395,7 +365,7 @@ class MainWindow(QMainWindow):
             # Fatal errors require disconnect
             if result.get("fatal", False):
                 self.log_warning("Connection lost, disconnecting...")
-                self.disconnect_device()
+                self.connection_manager.disconnect()
     
     # ==================== Unified Message Sending Methods ====================
     
@@ -492,7 +462,7 @@ class MainWindow(QMainWindow):
             # Fatal errors require disconnect
             if result.get("fatal", False):
                 self.log_warning("Connection lost, disconnecting...")
-                self.disconnect_device()
+                self.connection_manager.disconnect()
                 return
         
         # Process next message in queue (if any)

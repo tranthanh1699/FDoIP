@@ -228,53 +228,27 @@ class MainWindow(QMainWindow):
         self.ui.checkBox_auto_scroll_log.toggled.connect(self.on_auto_scroll_log_toggled)
         self.ui.checkBox_auto_save_log.toggled.connect(self.on_auto_save_log_toggled)
         self.ui.pushButton_browse_log.clicked.connect(self.on_browse_log_path)
-
-    def _cleanup_worker_thread(self):
-        """Cleanup existing worker thread before creating new one."""
-        if self.worker_thread is not None:
-            try:
-                if self.worker_thread.isRunning():
-                    logger.warning("Force stopping running worker thread")
-                    self.worker_thread.quit()
-                    self.worker_thread.wait(1000)  # Wait max 1 second
-                    if self.worker_thread.isRunning():
-                        logger.error("Worker thread did not stop gracefully")
-                        self.worker_thread.terminate()
-                        self.worker_thread.wait()
-                
-                # Disconnect all signals
-                try:
-                    self.worker_thread.finished.disconnect()
-                except TypeError:
-                    pass  # No connections
-                
-                self.worker_thread.deleteLater()
-            except Exception as e:
-                logger.error(f"Error cleaning up worker thread: {e}")
-            finally:
-                self.worker_thread = None
-                self.is_worker_busy = False
     
     # ========== Connection State Handlers ==========
     
     def _on_connected(self, session):
         """Handle successful connection."""
-        self.doip_session = session
-        self.is_connected = True
+        # Session is managed by connection_manager
         self.set_connected(True)
         self.statusBar().showMessage("Connected")
     
     def _on_disconnected(self):
         """Handle disconnection."""
-        self.doip_session = None
-        self.is_connected = False
+        # Session is managed by connection_manager
         
         # Clear send queue and reset busy flags
         self.send_queue.clear()
         self.is_sending_busy = False
         
         # Cleanup worker thread
-        self._cleanup_worker_thread()
+        WorkerThread.cleanup_thread(self.worker_thread)
+        self.worker_thread = None
+        self.is_worker_busy = False
         
         # Close log file if open
         self.log_manager.close_log_file()
@@ -292,7 +266,7 @@ class MainWindow(QMainWindow):
     
     def on_send_clicked(self):
         """Handle send button click."""
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             self.log_error("Not connected to device")
             return
             
@@ -337,86 +311,6 @@ class MainWindow(QMainWindow):
             "- Communication logging"
         )
 
-    def get_config(self) -> uiData_Config:
-        """
-        Get configuration from UI.
-        
-        Returns:
-            dict: Configuration dictionary containing:
-                - interface: Network interface name
-                - source_ip: Source IP address
-                - source_port: Source port number
-                - target_ip: Target IP address
-                - target_port: Target port number
-                - source_addr: DoIP source address
-                - target_addr: DoIP target address
-                - mac_address: MAC address
-                
-        Raises:
-            ValueError: If required fields are empty or invalid
-        """
-        config = {}
-        
-        # Network interface
-        config['interface'] = self.ui.comboBox_interface.currentText()
-        
-        # Source IP and port
-        config['source_ip'] = self.ui.lineEdit_source_ip.text().strip()
-        if not config['source_ip']:
-            raise ValueError("Source IP is required")
-            
-        source_port = self.ui.lineEdit_source_port.text().strip()
-        if not source_port:
-            raise ValueError("Source port is required")
-        try:
-            config['source_port'] = int(source_port)
-        except ValueError:
-            raise ValueError("Source port must be a valid number")
-            
-        # Target IP and port
-        config['target_ip'] = self.ui.lineEdit_target_ip.text().strip()
-        if not config['target_ip']:
-            raise ValueError("Target IP is required")
-            
-        target_port = self.ui.lineEdit_target_port.text().strip()
-        if not target_port:
-            raise ValueError("Target port is required")
-        try:
-            config['target_port'] = int(target_port)
-        except ValueError:
-            raise ValueError("Target port must be a valid number")
-            
-        # DoIP addresses
-        source_addr = self.ui.lineEdit_source_addr.text().strip()
-        if not source_addr:
-            raise ValueError("Source address is required")
-        try:
-            config['source_addr'] = int(source_addr, 16) if source_addr.startswith('0x') else int(source_addr)
-        except ValueError:
-            raise ValueError("Source address must be a valid hex number")
-            
-        target_addr = self.ui.lineEdit_target_addr.text().strip()
-        if not target_addr:
-            raise ValueError("Target address is required")
-        try:
-            config['target_addr'] = int(target_addr, 16) if target_addr.startswith('0x') else int(target_addr)
-        except ValueError:
-            raise ValueError("Target address must be a valid hex number")
-            
-        # MAC address (optional)
-        config['mac_address'] = self.ui.lineEdit_mac.text().strip()
-        
-        return uiData_Config(
-            interface   = config['interface'],
-            source_ip   = config['source_ip'],
-            source_port = config['source_port'],
-            target_ip   = config['target_ip'],
-            target_port = config['target_port'],
-            source_addr = config['source_addr'],
-            target_addr = config['target_addr'],
-            mac_address = config['mac_address']
-        )
-        
     def get_uds_message(self) -> uiData_udsMessage:
         """
         Get UDS message from UI input field.
@@ -435,45 +329,22 @@ class MainWindow(QMainWindow):
         # Use class method to build from hex string
         return uiData_udsMessage.from_hex_string(message_text)
         
-    def set_network_interfaces(self, interfaces: list[str]):
-        """
-        Set available network interfaces in combo box.
-        
-        Args:
-            interfaces: List of network interface names
-        """
-        self.ui.comboBox_interface.clear()
-        self.ui.comboBox_interface.addItems(interfaces)
-        
     def set_connected(self, connected: bool):
         """
-        Update connection state.
+        Update UI based on connection state.
+        Connection state is managed by ConnectionManager.
         
         Args:
             connected: Connection status
         """
-        self.is_connected = connected
-        
         if connected:
-            self.ui.pushButton_connect.setText("Disconnect")
-            self.ui.pushButton_connect.setStyleSheet(
-                "QPushButton { background-color: #f44336; color: white; font-weight: bold; }"
-            )
             self.ui.pushButton_send.setEnabled(True)
             self._set_diagnostic_buttons_enabled(True)
-            # Lock network fields when connected
-            self._set_network_fields_readonly(True)
-            self.ui.comboBox_interface.setEnabled(False)
+            # Network fields are locked by ConnectionManager
         else:
-            self.ui.pushButton_connect.setText("Connect")
-            self.ui.pushButton_connect.setStyleSheet(
-                "QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }"
-            )
             self.ui.pushButton_send.setEnabled(False)
             self._set_diagnostic_buttons_enabled(False)
-            # Unlock network fields when disconnected
-            self._set_network_fields_readonly(False)
-            self.ui.comboBox_interface.setEnabled(True)
+            # Network fields are unlocked by ConnectionManager
             # Stop keep session timer if running
             if self.keep_session_timer.isActive():
                 self.keep_session_timer.stop()
@@ -499,14 +370,15 @@ class MainWindow(QMainWindow):
     def _send_uds(self, uds_bytes: bytes) -> dict:
         """Send UDS message and receive response (runs in worker thread)."""
         try:
-            if not self.doip_session or not self.doip_session.is_connected():
+            session = self.connection_manager.get_session()
+            if not session or not session.is_connected():
                 return {"success": False, "error": "Not connected"}
             
             # Send diagnostic message
-            self.doip_session.send_diagnostic(uds_bytes)
+            session.send_diagnostic(uds_bytes)
             
             # Receive response
-            response = self.doip_session.recv_diagnostic_response()
+            response = session.recv_diagnostic_response()
             
             if response:
                 src, tgt, data = response
@@ -585,7 +457,7 @@ class MainWindow(QMainWindow):
             uds_bytes: UDS message bytes to send
             description: Description for logging
         """
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             self.log_error("Not connected to device")
             return
         
@@ -608,7 +480,7 @@ class MainWindow(QMainWindow):
             # Queue is empty
             return
         
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             # Clear queue if disconnected
             self.send_queue.clear()
             self.log_error("Queue cleared: Not connected")
@@ -626,7 +498,9 @@ class MainWindow(QMainWindow):
         self.log_message(f"Sending {description}: {hex_str}", "SEND")
         
         # Cleanup old worker
-        self._cleanup_worker_thread()
+        WorkerThread.cleanup_thread(self.worker_thread)
+        self.worker_thread = None
+        self.is_worker_busy = False
         
         # Send in worker thread
         self.worker_thread = WorkerThread(self._send_uds, uds_bytes)
@@ -678,7 +552,7 @@ class MainWindow(QMainWindow):
         Extract all current data on the UI screen including all config and uds message input
         """
         try:
-            config = self.get_config()
+            config = self.connection_manager.get_config()
         except Exception as e:
             config = {"error": str(e)}
         try:
@@ -690,7 +564,7 @@ class MainWindow(QMainWindow):
             config         = config,
             uds_message    = uds_message,
             log            = self.ui.textEdit_log.toPlainText(),
-            is_connected   = self.is_connected,
+            is_connected   = self.connection_manager.is_device_connected(),
             interface_list = [self.ui.comboBox_interface.itemText(i) for i in range(self.ui.comboBox_interface.count())]
         )
     
@@ -704,16 +578,6 @@ class MainWindow(QMainWindow):
         self.ui.pushButton_tester_present.setEnabled(enabled)
         self.ui.checkBox_keep_session.setEnabled(enabled)
         self.ui.pushButton_security_unlock.setEnabled(enabled)
-    
-    def _set_network_fields_readonly(self, readonly: bool):
-        """Set network configuration fields to read-only or editable."""
-        self.ui.lineEdit_source_ip.setReadOnly(readonly)
-        self.ui.lineEdit_source_port.setReadOnly(readonly)
-        self.ui.lineEdit_target_ip.setReadOnly(readonly)
-        self.ui.lineEdit_target_port.setReadOnly(readonly)
-        self.ui.lineEdit_source_addr.setReadOnly(readonly)
-        self.ui.lineEdit_target_addr.setReadOnly(readonly)
-        self.ui.lineEdit_mac.setReadOnly(readonly)
     
     def _send_uds_command(self, command: bytes, description: str):
         """
@@ -753,7 +617,7 @@ class MainWindow(QMainWindow):
     
     def _send_tester_present(self):
         """Internal method to send tester present (called by timer)."""
-        if self.is_connected and self.doip_session:
+        if self.connection_manager.is_device_connected():
             # Only send if not busy (don't interrupt other operations)
             if not self.is_sending_busy and not self.is_worker_busy:
                 try:
@@ -768,7 +632,7 @@ class MainWindow(QMainWindow):
     def on_keep_session_toggled(self, checked: bool):
         """Handle keep session toggle."""
         if checked:
-            if not self.is_connected:
+            if not self.connection_manager.is_device_connected():
                 self.log_warning("Cannot start keep session: Not connected")
                 self.ui.checkBox_keep_session.setChecked(False)
                 return
@@ -781,7 +645,7 @@ class MainWindow(QMainWindow):
     
     def on_security_unlock(self):
         """Handle security unlock button click."""
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             self.log_error("Cannot unlock security: Not connected")
             return
         
@@ -1185,7 +1049,7 @@ class MainWindow(QMainWindow):
         Args:
             row: Row index in message table
         """
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             self.log_error("Not connected to device")
             return
         
@@ -1296,7 +1160,7 @@ class MainWindow(QMainWindow):
     
     def _start_periodic_timer(self, row: int):
         """Start periodic timer for message at row."""
-        if not self.is_connected:
+        if not self.connection_manager.is_device_connected():
             return
         
         # Stop existing timer if any
@@ -1341,7 +1205,7 @@ class MainWindow(QMainWindow):
         Args:
             row: Row index in message table
         """
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             # Stop timer if disconnected
             self._stop_periodic_timer(row)
             return
@@ -1429,7 +1293,7 @@ class MainWindow(QMainWindow):
         Send all messages marked for sequence in order.
         Uses queue to ensure sequential sending with proper response waiting.
         """
-        if not self.is_connected or not self.doip_session:
+        if not self.connection_manager.is_device_connected():
             self.log_error("Not connected to device")
             return
         
@@ -1508,7 +1372,9 @@ def run():
             pass
         
         # Cleanup worker thread
-        window._cleanup_worker_thread()
+        WorkerThread.cleanup_thread(window.worker_thread)
+        window.worker_thread = None
+        window.is_worker_busy = False
         
         # Close log file if open
         window.log_manager.close_log_file()

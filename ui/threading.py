@@ -57,6 +57,43 @@ class WorkerThread(QThread):
             logger.error(f"Worker thread error: {e}", exc_info=True)
             # Emit None or error dict to signal failure
             self.finished.emit({"success": False, "error": str(e)})
+    
+    @staticmethod
+    def cleanup_thread(thread: 'WorkerThread') -> None:
+        """Cleanup and safely stop a worker thread.
+        
+        This method properly stops a running thread, disconnects signals,
+        and schedules it for deletion. Safe to call even if thread is None.
+        
+        Args:
+            thread: WorkerThread instance to cleanup (can be None)
+            
+        Example:
+            >>> WorkerThread.cleanup_thread(self.worker_thread)
+            >>> self.worker_thread = None
+        """
+        if thread is None:
+            return
+        
+        try:
+            if thread.isRunning():
+                logger.warning("Force stopping running worker thread")
+                thread.quit()
+                thread.wait(1000)  # Wait max 1 second
+                if thread.isRunning():
+                    logger.error("Worker thread did not stop gracefully")
+                    thread.terminate()
+                    thread.wait()
+            
+            # Disconnect all signals
+            try:
+                thread.finished.disconnect()
+            except TypeError:
+                pass  # No connections
+            
+            thread.deleteLater()
+        except Exception as e:
+            logger.error(f"Error cleaning up worker thread: {e}")
 
 
 class DoIPWorker(QThread):

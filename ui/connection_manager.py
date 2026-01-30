@@ -145,6 +145,110 @@ class ConnectionManager(QObject):
                 self.worker_thread = None
                 self.is_worker_busy = False
     
+    # ==================== Network Configuration Methods ====================
+    
+    def get_config(self) -> uiData_Config:
+        """Get configuration from UI fields.
+        
+        Returns:
+            uiData_Config: Configuration object
+            
+        Raises:
+            ValueError: If required fields are empty or invalid
+        """
+        config = {}
+        
+        # Network interface
+        config['interface'] = self.interface_combo.currentText()
+        
+        # Source IP and port
+        config['source_ip'] = self.source_ip_edit.text().strip()
+        if not config['source_ip']:
+            raise ValueError("Source IP is required")
+            
+        source_port = self.source_port_edit.text().strip()
+        if not source_port:
+            raise ValueError("Source port is required")
+        try:
+            config['source_port'] = int(source_port)
+        except ValueError:
+            raise ValueError("Source port must be a valid number")
+            
+        # Target IP and port
+        config['target_ip'] = self.target_ip_edit.text().strip()
+        if not config['target_ip']:
+            raise ValueError("Target IP is required")
+            
+        target_port = self.target_port_edit.text().strip()
+        if not target_port:
+            raise ValueError("Target port is required")
+        try:
+            config['target_port'] = int(target_port)
+        except ValueError:
+            raise ValueError("Target port must be a valid number")
+            
+        # DoIP addresses
+        source_addr = self.source_addr_edit.text().strip()
+        if not source_addr:
+            raise ValueError("Source address is required")
+        try:
+            config['source_addr'] = int(source_addr, 16) if source_addr.startswith('0x') else int(source_addr)
+        except ValueError:
+            raise ValueError("Source address must be a valid hex number")
+            
+        target_addr = self.target_addr_edit.text().strip()
+        if not target_addr:
+            raise ValueError("Target address is required")
+        try:
+            config['target_addr'] = int(target_addr, 16) if target_addr.startswith('0x') else int(target_addr)
+        except ValueError:
+            raise ValueError("Target address must be a valid hex number")
+            
+        # MAC address (optional)
+        config['mac_address'] = self.mac_edit.text().strip()
+        
+        return uiData_Config(
+            interface   = config['interface'],
+            source_ip   = config['source_ip'],
+            source_port = config['source_port'],
+            target_ip   = config['target_ip'],
+            target_port = config['target_port'],
+            source_addr = config['source_addr'],
+            target_addr = config['target_addr'],
+            mac_address = config['mac_address']
+        )
+    
+    def set_network_fields_readonly(self, readonly: bool):
+        """Set network configuration fields to read-only or editable.
+        
+        Args:
+            readonly: True to lock fields, False to unlock
+        """
+        self.source_ip_edit.setReadOnly(readonly)
+        self.source_port_edit.setReadOnly(readonly)
+        self.target_ip_edit.setReadOnly(readonly)
+        self.target_port_edit.setReadOnly(readonly)
+        self.source_addr_edit.setReadOnly(readonly)
+        self.target_addr_edit.setReadOnly(readonly)
+        self.mac_edit.setReadOnly(readonly)
+        self.interface_combo.setEnabled(not readonly)
+    
+    def is_device_connected(self) -> bool:
+        """Check if device is connected.
+        
+        Returns:
+            True if connected, False otherwise
+        """
+        return self.is_connected
+    
+    def get_session(self) -> Optional[DoIPSession]:
+        """Get current DoIP session.
+        
+        Returns:
+            DoIPSession object if connected, None otherwise
+        """
+        return self.doip_session
+    
     # ==================== Scan Methods ====================
     
     def on_scan_clicked(self):
@@ -356,6 +460,9 @@ class ConnectionManager(QObject):
                 "QPushButton { background-color: #f44336; color: white; font-weight: bold; }"
             )
             
+            # Lock network fields when connected
+            self.set_network_fields_readonly(True)
+            
             self.connected.emit(self.doip_session)
         else:
             self.log_message.emit(result["error"], "ERROR")
@@ -384,6 +491,9 @@ class ConnectionManager(QObject):
         self.connect_button.setStyleSheet(
             "QPushButton { background-color: #4CAF50; color: white; font-weight: bold; }"
         )
+        
+        # Unlock network fields when disconnected
+        self.set_network_fields_readonly(False)
         
         self.disconnected.emit()
     

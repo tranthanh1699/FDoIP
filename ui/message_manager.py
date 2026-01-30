@@ -555,22 +555,29 @@ class MessageManager(QObject):
             self.log_message.emit(f"Updated name: {new_value}", "INFO")
     
     def on_messages_reordered(self, parent, start, end, destination, row):
-        """Handle message table row reorder."""
+        """Handle message table row reorder via drag-drop."""
+        # Collect new order based on current table display
         new_messages = []
         for r in range(self.message_table.rowCount()):
-            if r < len(self.messages):
-                msg_item = self.message_table.item(r, 2)
-                if msg_item:
-                    msg_text = msg_item.text()
-                    for msg in self.messages:
-                        if msg["message"] == msg_text:
-                            new_messages.append(msg)
-                            break
+            msg_item = self.message_table.item(r, 2)  # Message text column
+            if msg_item:
+                msg_text = msg_item.text()
+                # Find matching message in original list
+                for msg in self.messages:
+                    if msg["message"] == msg_text and msg not in new_messages:
+                        new_messages.append(msg)
+                        break
         
-        if new_messages:
+        # Update data and repopulate table to restore all widgets
+        if new_messages and len(new_messages) == len(self.messages):
             self.messages = new_messages
+            self.populate_message_table()  # Repopulate to restore widgets
             self.save_messages()
             self.log_message.emit("Message order updated", "INFO")
+        else:
+            # If mismatch, restore original order
+            self.populate_message_table()
+            self.log_message.emit("Failed to reorder messages - restoring original order", "ERROR")
     
     # ==================== Periodic Sending Methods ====================
     

@@ -407,13 +407,6 @@
              </property>
             </widget>
            </item>
-           <item row="0" column="3">
-            <widget class="QPushButton" name="pushButton_test">
-             <property name="text">
-              <string>Test</string>
-             </property>
-            </widget>
-           </item>
           </layout>
          </widget>
         </item>

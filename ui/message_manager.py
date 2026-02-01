@@ -33,6 +33,129 @@ from utils.config import (
 logger = get_logger(__name__)
 
 
+class MessageRow:
+    """Represents one row in the message table with all its widgets and data."""
+    
+    def __init__(self, message: str = "", name: str = "", periodic: bool = False, period_ms: int = 1000):
+        """Initialize message row.
+        
+        Args:
+            message: UDS message in hex format (e.g., "22 F1 90")
+            name: Descriptive name for the message
+            periodic: Whether periodic sending is enabled
+            period_ms: Period in milliseconds for periodic sending
+        """
+        self.message   = message
+        self.name      = name
+        self.periodic  = periodic
+        self.period_ms = period_ms
+        
+        # Widgets (created by build_widgets)
+        self.send_button      : Optional[QPushButton]      = None
+        self.seq_checkbox     : Optional[QCheckBox]        = None
+        self.message_item     : Optional[QTableWidgetItem] = None
+        self.name_item        : Optional[QTableWidgetItem] = None
+        self.periodic_checkbox: Optional[QCheckBox]        = None
+        self.period_spinbox   : Optional[QSpinBox]         = None
+        self.timer            : Optional[QTimer]           = None
+    
+    def to_dict(self) -> dict:
+        """Convert to dictionary for JSON serialization."""
+        return {
+            "message": self.message,
+            "name": self.name,
+            "periodic": self.periodic,
+            "period_ms": self.period_ms
+        }
+    
+    @staticmethod
+    def from_dict(data: dict) -> 'MessageRow':
+        """Create MessageRow from dictionary."""
+        return MessageRow(
+            message   = data.get("message", ""),
+            name      = data.get("name", ""),
+            periodic  = data.get("periodic", False),
+            period_ms = data.get("period_ms", 1000)
+        )
+    
+    def build_widgets(self, row_index: int, table: QTableWidget, manager: 'MessageManager'):
+        """Build and insert all widgets for this row into the table.
+        
+        Args:
+            row_index: Row index in table
+            table: QTableWidget to insert widgets into
+            manager: MessageManager instance for callbacks
+        """
+        # Column 0: Send button
+        self.send_button = QPushButton("->")
+        self.send_button.clicked.connect(lambda: manager.on_send_single_message(row_index))
+        table.setCellWidget(row_index, 0, self.send_button)
+        
+        # Column 1: Sequence checkbox
+        self.seq_checkbox = QCheckBox()
+        seq_widget        = QWidget()
+        seq_layout        = QHBoxLayout(seq_widget)
+        seq_layout.addWidget(self.seq_checkbox)
+        seq_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        seq_layout.setContentsMargins(0, 0, 0, 0)
+        table.setCellWidget(row_index, 1, seq_widget)
+        
+        # Column 2: Message (hex) - editable item
+        self.message_item = QTableWidgetItem(self.message)
+        self.message_item.setFlags(self.message_item.flags() | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled)
+        table.setItem(row_index, 2, self.message_item)
+        
+        # Column 3: Name - editable item (SAME FLAGS as message to avoid drag issues)
+        self.name_item = QTableWidgetItem(self.name)
+        self.name_item.setFlags(self.name_item.flags() | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled)
+        table.setItem(row_index, 3, self.name_item)
+        
+        # Column 4: Periodic checkbox
+        self.periodic_checkbox = QCheckBox()
+        self.periodic_checkbox.setChecked(self.periodic)
+        self.periodic_checkbox.stateChanged.connect(lambda state: manager.on_periodic_changed(row_index, state))
+        periodic_widget = QWidget()
+        periodic_layout = QHBoxLayout(periodic_widget)
+        periodic_layout.addWidget(self.periodic_checkbox)
+        periodic_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        periodic_layout.setContentsMargins(0, 0, 0, 0)
+        table.setCellWidget(row_index, 4, periodic_widget)
+        
+        # Column 5: Period spinbox
+        self.period_spinbox = QSpinBox()
+        self.period_spinbox.setRange(100, 10000)
+        self.period_spinbox.setSingleStep(100)
+        self.period_spinbox.setValue(self.period_ms)
+        self.period_spinbox.valueChanged.connect(lambda value: manager.on_period_changed(row_index, value))
+        table.setCellWidget(row_index, 5, self.period_spinbox)
+    
+    def update_from_widgets(self):
+        """Update data from widget values - safe against deleted widgets."""
+        try:
+            if self.message_item:
+                self.message = self.message_item.text()
+        except RuntimeError:
+            pass  # Widget was deleted
+        
+        try:
+            if self.name_item:
+                self.name = self.name_item.text()
+        except RuntimeError:
+            pass  # Widget was deleted
+        
+        try:
+            if self.periodic_checkbox:
+                self.periodic = self.periodic_checkbox.isChecked()
+        except RuntimeError:
+            pass  # Widget was deleted
+        
+        try:
+            if self.period_spinbox:
+                self.period_ms = self.period_spinbox.value()
+        except RuntimeError:
+            pass  # Widget was deleted
+
+
 class MessageManager(QObject):
     """Manager for message library and diagnostic operations.
     
@@ -50,25 +173,25 @@ class MessageManager(QObject):
     """
     
     # Signals
-    log_message = pyqtSignal(str, str)  # message, type (INFO/ERROR/WARNING)
+    log_message  = pyqtSignal(str, str)    # message, type (INFO/ERROR/WARNING)
     send_message = pyqtSignal(bytes, str)  # uds_bytes, description
     
     def __init__(
         self,
-        message_table: QTableWidget,
-        add_button: QPushButton,
-        edit_button: QPushButton,
-        delete_button: QPushButton,
-        send_sequence_button: QPushButton,
-        default_session_button: QPushButton,
-        extended_session_button: QPushButton,
+        message_table             : QTableWidget,
+        add_button                : QPushButton,
+        edit_button               : QPushButton,
+        delete_button             : QPushButton,
+        send_sequence_button      : QPushButton,
+        default_session_button    : QPushButton,
+        extended_session_button   : QPushButton,
         programming_session_button: QPushButton,
-        tester_present_button: QPushButton,
-        keep_session_checkbox: QCheckBox,
-        security_unlock_button: QPushButton,
-        security_level_combo: QComboBox,
-        is_connected_callback: Callable[[], bool],
-        is_busy_callback: Callable[[], bool]
+        tester_present_button     : QPushButton,
+        keep_session_checkbox     : QCheckBox,
+        security_unlock_button    : QPushButton,
+        security_level_combo      : QComboBox,
+        is_connected_callback     : Callable[[], bool],
+        is_busy_callback          : Callable[[], bool]
     ):
         """Initialize message manager.
         
@@ -91,28 +214,27 @@ class MessageManager(QObject):
         super().__init__()
         
         # UI widgets
-        self.message_table = message_table
-        self.add_button = add_button
-        self.edit_button = edit_button
-        self.delete_button = delete_button
-        self.send_sequence_button = send_sequence_button
-        self.default_session_button = default_session_button
-        self.extended_session_button = extended_session_button
+        self.message_table              = message_table
+        self.add_button                 = add_button
+        self.edit_button                = edit_button
+        self.delete_button              = delete_button
+        self.send_sequence_button       = send_sequence_button
+        self.default_session_button     = default_session_button
+        self.extended_session_button    = extended_session_button
         self.programming_session_button = programming_session_button
-        self.tester_present_button = tester_present_button
-        self.keep_session_checkbox = keep_session_checkbox
-        self.security_unlock_button = security_unlock_button
-        self.security_level_combo = security_level_combo
+        self.tester_present_button      = tester_present_button
+        self.keep_session_checkbox      = keep_session_checkbox
+        self.security_unlock_button     = security_unlock_button
+        self.security_level_combo       = security_level_combo
         
         # Callbacks
         self.is_connected = is_connected_callback
-        self.is_busy = is_busy_callback
+        self.is_busy      = is_busy_callback
         
-        # Message library storage
-        self.messages = []
+        # Message library storage - list of MessageRow objects
+        self.message_rows: list[MessageRow] = []
         
-        # Periodic message timers {row: QTimer}
-        self.periodic_timers = {}
+        # Periodic message timers are now stored in MessageRow objects
         
         # Keep session timer
         self.keep_session_timer = QTimer()
@@ -142,9 +264,74 @@ class MessageManager(QObject):
         self.security_unlock_button.clicked.connect(self.on_security_unlock)
         
         # Table events
-        self.message_table.cellClicked.connect(self.on_message_cell_clicked)
         self.message_table.itemChanged.connect(self.on_message_item_changed)
-        self.message_table.model().rowsMoved.connect(self.on_messages_reordered)
+        
+        # Override dropEvent via subclass
+        from PyQt6.QtWidgets import QTableWidget
+        from PyQt6.QtCore import Qt as QtCore_Qt
+        
+        class DragDropTableWidget(QTableWidget):
+            def __init__(self, parent, manager):
+                super().__init__(parent)
+                self.manager = manager
+            
+            def dropEvent(self, event):
+                """Override drop to handle reordering - swap MessageRow objects."""
+                if event.source() == self:
+                    # Get source and destination rows
+                    source_row = self.currentRow()
+                    drop_pos = event.position().toPoint() if hasattr(event.position(), 'toPoint') else event.pos()
+                    dest_row = self.indexAt(drop_pos).row()
+                    
+                    if source_row >= 0 and dest_row >= 0 and source_row != dest_row:
+                        # Swap MessageRow objects (they already have correct data)
+                        msg_row = self.manager.message_rows.pop(source_row)
+                        self.manager.message_rows.insert(dest_row, msg_row)
+                        
+                        # Rebuild entire table display (handles signal disconnect internally)
+                        self.manager._rebuild_table_display()
+                        
+                        # Select moved row
+                        self.selectRow(dest_row)
+                        
+                        # Save
+                        self.manager.save_messages()
+                        self.manager.log_message.emit("Message order updated", "INFO")
+                    
+                    # Always accept to prevent Qt from moving items
+                    event.accept()
+                    return
+                
+                # Fallback to default for external drops
+                super().dropEvent(event)
+        
+        # Replace table class (monkey patch)
+        original_table = self.message_table
+        new_table = DragDropTableWidget(original_table.parent(), self)
+        new_table.setObjectName(original_table.objectName())
+        
+        # Copy all properties
+        new_table.setGeometry(original_table.geometry())
+        new_table.setColumnCount(original_table.columnCount())
+        new_table.setHorizontalHeaderLabels([original_table.horizontalHeaderItem(i).text() for i in range(original_table.columnCount())])
+        new_table.setEditTriggers(original_table.editTriggers())
+        new_table.setSelectionMode(original_table.selectionMode())
+        new_table.setSelectionBehavior(original_table.selectionBehavior())
+        new_table.setDragDropMode(original_table.dragDropMode())
+        new_table.setDefaultDropAction(original_table.defaultDropAction())
+        
+        # Replace in layout
+        layout = original_table.parent().layout()
+        if layout:
+            layout.replaceWidget(original_table, new_table)
+        
+        original_table.setParent(None)
+        original_table.deleteLater()
+        
+        self.message_table = new_table
+        
+        # Reconnect signals to new table
+        self.message_table.itemChanged.connect(self.on_message_item_changed)
     
     def _setup_message_table_columns(self):
         """Setup message table column widths and resize modes."""
@@ -183,10 +370,11 @@ class MessageManager(QObject):
     
     def stop_all_periodic_timers(self):
         """Stop all periodic message timers."""
-        for timer in self.periodic_timers.values():
-            timer.stop()
-            timer.deleteLater()
-        self.periodic_timers.clear()
+        for msg_row in self.message_rows:
+            if msg_row.timer:
+                msg_row.timer.stop()
+                msg_row.timer.deleteLater()
+                msg_row.timer = None
         logger.debug("Stopped all periodic timers")
     
     # ==================== Message Library Methods ====================
@@ -199,10 +387,16 @@ class MessageManager(QObject):
         
         try:
             with open(MESSAGE_FILE, "r", encoding="utf-8") as f:
-                self.messages = json.load(f)
+                messages_data = json.load(f)
             
-            self._populate_message_table(self.messages)
-            logger.info(f"Loaded {len(self.messages)} message templates")
+            # Convert to MessageRow objects
+            self.message_rows.clear()
+            for msg_data in messages_data:
+                self.message_rows.append(MessageRow.from_dict(msg_data))
+            
+            # Rebuild table display
+            self._rebuild_table_display()
+            logger.info(f"Loaded {len(self.message_rows)} message templates")
             
         except Exception as e:
             logger.error(f"Failed to load messages: {e}")
@@ -211,109 +405,82 @@ class MessageManager(QObject):
     def save_messages(self):
         """Save message templates to file."""
         try:
-            with open(MESSAGE_FILE, "w", encoding="utf-8") as f:
-                json.dump(self.messages, f, indent=2)
+            # Convert to dict for JSON (data already synced via on_message_item_changed)
+            messages_data = [msg_row.to_dict() for msg_row in self.message_rows]
             
-            logger.debug(f"Saved {len(self.messages)} message templates")
+            with open(MESSAGE_FILE, "w", encoding="utf-8") as f:
+                json.dump(messages_data, f, indent=2)
+            
+            logger.debug(f"Saved {len(self.message_rows)} message templates")
             
         except Exception as e:
             logger.error(f"Failed to save messages: {e}")
     
     def _create_default_messages(self):
         """Create default message templates."""
-        self.messages = [
+        default_data = [
             {
-                "name": "Read VIN",
-                "message": "22 F1 90",
-                "description": "Read Vehicle Identification Number (DID F190)"
+                "name"       : "Read VIN",
+                "message"    : "22 F1 90",
+                "periodic"   : False,
+                "period_ms"  : 1000
             },
             {
-                "name": "Read ECU Serial Number",
-                "message": "22 F1 8C",
-                "description": "Read ECU Serial Number (DID F18C)"
+                "name"       : "Read ECU Serial Number",
+                "message"    : "22 F1 8C",
+                "periodic"   : False,
+                "period_ms"  : 1000
             },
             {
-                "name": "Read ECU Software Version",
-                "message": "22 F1 95",
-                "description": "Read ECU Software Version Number (DID F195)"
+                "name"       : "Read ECU Software Version",
+                "message"    : "22 F1 95",
+                "periodic"   : False,
+                "period_ms"  : 1000
             },
             {
-                "name": "Tester Present",
-                "message": "3E 00",
-                "description": "Keep session alive"
+                "name"       : "Tester Present",
+                "message"    : "3E 00",
+                "periodic"   : False,
+                "period_ms"  : 2000
             },
             {
-                "name": "Read DTCs",
-                "message": "19 02 AF",
-                "description": "Read DTC by status mask (0xAF)"
+                "name"       : "Read DTCs",
+                "message"    : "19 02 AF",
+                "periodic"   : False,
+                "period_ms"  : 1000
             },
         ]
         
-        self._populate_message_table(self.messages)
+        # Convert to MessageRow objects
+        self.message_rows.clear()
+        for msg_data in default_data:
+            self.message_rows.append(MessageRow.from_dict(msg_data))
+        
+        # Rebuild table and save
+        self._rebuild_table_display()
         self.save_messages()
+        logger.info("Created default message templates")
     
-    def _populate_message_table(self, messages):
-        """Populate message table with 6 columns."""
+    def _rebuild_table_display(self):
+        """Rebuild table display from message_rows - used after drag-drop."""
+        # Disconnect itemChanged to prevent spam during rebuild
+        try:
+            self.message_table.itemChanged.disconnect(self.on_message_item_changed)
+        except:
+            pass
+        
+        # Clear table
         self.message_table.setRowCount(0)
         
-        for message in messages:
-            row = self.message_table.rowCount()
-            self.message_table.insertRow(row)
-            
-            # Column 0: Send button
-            btn_send = QPushButton("►")
-            btn_send.setMaximumWidth(40)
-            btn_send.setMaximumHeight(25)
-            btn_send.setStyleSheet("QPushButton { background-color: #2196F3; color: white; font-weight: bold; font-size: 10px; padding: 2px; }")
-            btn_send.clicked.connect(lambda checked, r=row: self._send_message_from_row(r))
-            self.message_table.setCellWidget(row, 0, btn_send)
-            
-            # Column 1: Sequence selection checkbox
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
-            chk_sequence = QCheckBox()
-            chk_sequence.setChecked(False)
-            chk_layout.addWidget(chk_sequence)
-            chk_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chk_layout.setContentsMargins(0, 0, 0, 0)
-            self.message_table.setCellWidget(row, 1, chk_widget)
-            
-            # Column 2: Message (hex) - editable
-            item_msg = QTableWidgetItem(message.get("message", ""))
-            item_msg.setFlags(item_msg.flags() | Qt.ItemFlag.ItemIsEditable)
-            self.message_table.setItem(row, 2, item_msg)
-            
-            # Column 3: Name (optional) - editable
-            item_name = QTableWidgetItem(message.get("name", ""))
-            item_name.setFlags(item_name.flags() | Qt.ItemFlag.ItemIsEditable)
-            self.message_table.setItem(row, 3, item_name)
-            
-            # Column 4: Periodic checkbox
-            chk_periodic_widget = QWidget()
-            chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = message.get("periodic", False)
-            chk_periodic.setChecked(periodic)
-            chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
-            chk_periodic_layout.addWidget(chk_periodic)
-            chk_periodic_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chk_periodic_layout.setContentsMargins(0, 0, 0, 0)
-            self.message_table.setCellWidget(row, 4, chk_periodic_widget)
-            
-            # Column 5: Period spinbox
-            spin_period = QSpinBox()
-            spin_period.setRange(50, 10000)
-            spin_period.setSingleStep(PERIODIC_SEND_STEP_MS)
-            spin_period.setValue(message.get("period_ms", 200))
-            spin_period.setSuffix(" ms")
-            spin_period.valueChanged.connect(lambda value, s=spin_period: self._round_spinbox_value(s, value))
-            self.message_table.setCellWidget(row, 5, spin_period)
-            
-            # Start periodic timer if needed
-            if periodic:
-                self._start_periodic_timer(row)
+        # Build each row from MessageRow objects
+        for row_index, msg_row in enumerate(self.message_rows):
+            self.message_table.insertRow(row_index)
+            msg_row.build_widgets(row_index, self.message_table, self)
         
         self._resize_message_table_columns()
+        
+        # Reconnect itemChanged
+        self.message_table.itemChanged.connect(self.on_message_item_changed)
     
     def _resize_message_table_columns(self):
         """Resize message table columns."""
@@ -325,66 +492,12 @@ class MessageManager(QObject):
         
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
-            self.messages.append(data)
+            new_row = MessageRow.from_dict(data)
+            self.message_rows.append(new_row)
             
-            # Add to table
-            row = self.message_table.rowCount()
-            self.message_table.insertRow(row)
+            # Rebuild table display
+            self._rebuild_table_display()
             
-            # Column 0: Send button
-            btn_send = QPushButton("►")
-            btn_send.setMaximumWidth(40)
-            btn_send.setMaximumHeight(25)
-            btn_send.setStyleSheet("QPushButton { background-color: #2196F3; color: white; font-weight: bold; font-size: 10px; padding: 2px; }")
-            btn_send.clicked.connect(lambda checked, r=row: self._send_message_from_row(r))
-            self.message_table.setCellWidget(row, 0, btn_send)
-            
-            # Column 1: Sequence checkbox
-            chk_widget = QWidget()
-            chk_layout = QHBoxLayout(chk_widget)
-            chk_sequence = QCheckBox()
-            chk_sequence.setChecked(False)
-            chk_layout.addWidget(chk_sequence)
-            chk_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chk_layout.setContentsMargins(0, 0, 0, 0)
-            self.message_table.setCellWidget(row, 1, chk_widget)
-            
-            # Column 2: Message
-            item_msg = QTableWidgetItem(data.get("message", ""))
-            item_msg.setFlags(item_msg.flags() | Qt.ItemFlag.ItemIsEditable)
-            self.message_table.setItem(row, 2, item_msg)
-            
-            # Column 3: Name
-            item_name = QTableWidgetItem(data.get("name", ""))
-            item_name.setFlags(item_name.flags() | Qt.ItemFlag.ItemIsEditable)
-            self.message_table.setItem(row, 3, item_name)
-            
-            # Column 4: Periodic checkbox
-            chk_periodic_widget = QWidget()
-            chk_periodic_layout = QHBoxLayout(chk_periodic_widget)
-            chk_periodic = QCheckBox()
-            periodic = data.get("periodic", False)
-            chk_periodic.setChecked(periodic)
-            chk_periodic.toggled.connect(lambda checked, r=row: self._on_periodic_toggled(r, checked))
-            chk_periodic_layout.addWidget(chk_periodic)
-            chk_periodic_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chk_periodic_layout.setContentsMargins(0, 0, 0, 0)
-            self.message_table.setCellWidget(row, 4, chk_periodic_widget)
-            
-            # Column 5: Period spinbox
-            spin_period = QSpinBox()
-            spin_period.setRange(50, 10000)
-            spin_period.setSingleStep(PERIODIC_SEND_STEP_MS)
-            spin_period.setValue(data.get("period_ms", 200))
-            spin_period.setSuffix(" ms")
-            spin_period.setEnabled(periodic)
-            spin_period.valueChanged.connect(lambda value, s=spin_period: self._round_spinbox_value(s, value))
-            self.message_table.setCellWidget(row, 5, spin_period)
-            
-            if periodic:
-                self._start_periodic_timer(row)
-            
-            self._resize_message_table_columns()
             self.save_messages()
             self.log_message.emit(f"Added message: {data['name']}", "INFO")
     
@@ -396,33 +509,19 @@ class MessageManager(QObject):
             self.log_message.emit("No message selected", "WARNING")
             return
         
-        if current_row >= len(self.messages):
+        if current_row >= len(self.message_rows):
             self.log_message.emit("Invalid message index", "ERROR")
             return
         
-        current_data = self.messages[current_row]
-        dialog = MessageDialog(data=current_data)
+        current_data = self.message_rows[current_row].to_dict()
+        dialog = MessageDialog(message_data=current_data)
         
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
-            self.messages[current_row] = data
+            self.message_rows[current_row] = MessageRow.from_dict(data)
             
-            # Update table
-            self.message_table.setItem(current_row, 2, QTableWidgetItem(data["message"]))
-            self.message_table.setItem(current_row, 3, QTableWidgetItem(data.get("name", "")))
-            
-            # Update periodic checkbox
-            chk_periodic_widget = self.message_table.cellWidget(current_row, 4)
-            if chk_periodic_widget:
-                chk_periodic = chk_periodic_widget.findChild(QCheckBox)
-                if chk_periodic:
-                    chk_periodic.setChecked(data.get("periodic", False))
-            
-            # Update period spinbox
-            spin_period = self.message_table.cellWidget(current_row, 5)
-            if spin_period:
-                spin_period.setValue(data.get("period_ms", 200))
-                spin_period.setEnabled(data.get("periodic", False))
+            # Rebuild table display
+            self._rebuild_table_display()
             
             self.save_messages()
             self.log_message.emit(f"Updated message: {data['name']}", "INFO")
@@ -447,25 +546,22 @@ class MessageManager(QObject):
         # Get message names
         message_names = []
         for row in checked_rows:
-            if row < len(self.messages):
-                message_names.append(self.messages[row].get("name", "Unnamed"))
+            if row < len(self.message_rows):
+                message_names.append(self.message_rows[row].name or "Unnamed")
         
         # Delete
         checked_rows.sort(reverse=True)
         for row in checked_rows:
-            self._stop_periodic_timer(row)
-            if row < len(self.messages):
-                self.messages.pop(row)
-            self.message_table.removeRow(row)
+            # Stop timer if exists
+            if row < len(self.message_rows) and self.message_rows[row].timer:
+                self.message_rows[row].timer.stop()
+                self.message_rows[row].timer.deleteLater()
+                self.message_rows[row].timer = None
+            if row < len(self.message_rows):
+                self.message_rows.pop(row)
         
-        # Rebuild timers dict
-        old_timers = self.periodic_timers.copy()
-        self.periodic_timers.clear()
-        for old_row, timer in old_timers.items():
-            offset = sum(1 for deleted_row in sorted(checked_rows) if deleted_row < old_row)
-            new_row = old_row - offset
-            if new_row >= 0 and old_row not in checked_rows:
-                self.periodic_timers[new_row] = timer
+        # Rebuild table display
+        self._rebuild_table_display()
         
         self.save_messages()
         if len(checked_rows) == 1:
@@ -473,65 +569,80 @@ class MessageManager(QObject):
         else:
             self.log_message.emit(f"Deleted {len(checked_rows)} messages", "INFO")
     
+    def on_send_single_message(self, row):
+        """Send single message from row (callback from MessageRow.build_widgets)."""
+        self._send_message_from_row(row)
+    
+    def on_periodic_changed(self, row, state):
+        """Handle periodic checkbox state change (callback from MessageRow.build_widgets)."""
+        if row >= len(self.message_rows):
+            return
+        
+        msg_row = self.message_rows[row]
+        checked = (state == 2)  # Qt.CheckState.Checked == 2
+        msg_row.periodic = checked
+        
+        if checked:
+            # Start periodic timer
+            if not msg_row.timer:
+                msg_row.timer = QTimer()
+                msg_row.timer.timeout.connect(lambda: self._send_message_from_row(row))
+            msg_row.timer.setInterval(msg_row.period_ms)
+            msg_row.timer.start()
+            logger.info(f"Started periodic send for '{msg_row.name}' every {msg_row.period_ms}ms")
+        else:
+            # Stop periodic timer
+            if msg_row.timer:
+                msg_row.timer.stop()
+            logger.info(f"Stopped periodic send for '{msg_row.name}'")
+        
+        self.save_messages()
+    
+    def on_period_changed(self, row, value):
+        """Handle period spinbox value change (callback from MessageRow.build_widgets)."""
+        if row >= len(self.message_rows):
+            return
+        
+        msg_row = self.message_rows[row]
+        msg_row.period_ms = value
+        
+        # Update timer interval if running
+        if msg_row.timer and msg_row.timer.isActive():
+            msg_row.timer.setInterval(value)
+        
+        self.save_messages()
+    
     def _send_message_from_row(self, row):
         """Send UDS message from a table row."""
         if not self.is_connected():
             self.log_message.emit("Not connected to device", "ERROR")
             return
         
-        hex_item = self.message_table.item(row, 2)
-        name_item = self.message_table.item(row, 3)
-        
-        if not hex_item or not hex_item.text().strip():
-            self.log_message.emit(f"Empty message at row {row+1}", "ERROR")
+        if row >= len(self.message_rows):
             return
         
-        hex_str = hex_item.text().strip()
-        message_name = name_item.text() if name_item else f"Message {row+1}"
+        msg_row = self.message_rows[row]
         
         try:
-            uds_message = uiData_udsMessage.from_hex_string(hex_str)
-            self.send_message.emit(uds_message.uds_message, f"'{message_name}'")
-            
-            # Start periodic timer if enabled
-            chk_periodic_widget = self.message_table.cellWidget(row, 4)
-            if chk_periodic_widget:
-                chk_periodic = chk_periodic_widget.findChild(QCheckBox)
-                if chk_periodic and chk_periodic.isChecked() and row not in self.periodic_timers:
-                    self._start_periodic_timer(row)
-                    self.log_message.emit(f"Started periodic sending for '{message_name}'", "INFO")
+            uds_message = uiData_udsMessage.from_hex_string(msg_row.message)
+            self.send_message.emit(uds_message.uds_message, f"'{msg_row.name}'")
             
         except ValueError as e:
-            self.log_message.emit(f"Invalid hex in '{message_name}': {e}", "ERROR")
-    
-    def on_message_cell_clicked(self, row: int, col: int):
-        """Handle message table cell click."""
-        if col == 5:  # Period column
-            spin_period = self.message_table.cellWidget(row, 5)
-            if spin_period and row < len(self.messages):
-                self.messages[row]["period_ms"] = spin_period.value()
-                
-                # Restart timer if periodic is active
-                chk_periodic_widget = self.message_table.cellWidget(row, 4)
-                if chk_periodic_widget:
-                    chk_periodic = chk_periodic_widget.findChild(QCheckBox)
-                    if chk_periodic and chk_periodic.isChecked():
-                        self._start_periodic_timer(row)
-                
-                self.save_messages()
+            self.log_message.emit(f"Invalid hex in '{msg_row.name}': {e}", "ERROR")
     
     def on_message_item_changed(self, item: QTableWidgetItem):
-        """Handle message or name edit."""
+        """Handle message or name edit - sync to MessageRow."""
         if not item:
             return
         
         row = item.row()
         col = item.column()
         
-        if col not in [2, 3] or row >= len(self.messages):
+        if col not in [2, 3] or row >= len(self.message_rows):
             return
         
         new_value = item.text().strip()
+        msg_row = self.message_rows[row]
         
         if col == 2:  # Message column
             try:
@@ -539,120 +650,23 @@ class MessageManager(QObject):
                 hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ').replace(' ', '')
                 if hex_str and len(hex_str) % 2 == 0:
                     bytes.fromhex(hex_str)
-                    self.messages[row]["message"] = new_value
+                    msg_row.message = new_value
                     self.save_messages()
                     self.log_message.emit(f"Updated message: {new_value}", "INFO")
                 else:
-                    item.setText(self.messages[row]["message"])
-                    self.log_message.emit("Invalid hex format", "WARNING")
+                    # Restore old value silently (may be from drag-drop)
+                    item.setText(msg_row.message)
             except ValueError:
-                item.setText(self.messages[row]["message"])
-                self.log_message.emit("Invalid hex format", "WARNING")
+                # Restore old value silently (may be from drag-drop)
+                item.setText(msg_row.message)
         
-        elif col == 3:  # Name column
-            self.messages[row]["name"] = new_value
-            self.save_messages()
-            self.log_message.emit(f"Updated name: {new_value}", "INFO")
-    
-    def on_messages_reordered(self, parent, start, end, destination, row):
-        """Handle message table row reorder."""
-        new_messages = []
-        for r in range(self.message_table.rowCount()):
-            if r < len(self.messages):
-                msg_item = self.message_table.item(r, 2)
-                if msg_item:
-                    msg_text = msg_item.text()
-                    for msg in self.messages:
-                        if msg["message"] == msg_text:
-                            new_messages.append(msg)
-                            break
-        
-        if new_messages:
-            self.messages = new_messages
-            self.save_messages()
-            self.log_message.emit("Message order updated", "INFO")
-    
-    # ==================== Periodic Sending Methods ====================
-    
-    def _round_spinbox_value(self, spinbox: QSpinBox, value: int):
-        """Round spinbox value to nearest step."""
-        step = PERIODIC_SEND_STEP_MS
-        remainder = value % step
-        
-        if remainder != 0:
-            rounded_value = value + (step - remainder)
-            spinbox.blockSignals(True)
-            spinbox.setValue(rounded_value)
-            spinbox.blockSignals(False)
-    
-    def _on_periodic_toggled(self, row: int, checked: bool):
-        """Handle periodic checkbox toggle."""
-        spin_period = self.message_table.cellWidget(row, 5)
-        if spin_period:
-            spin_period.setEnabled(checked)
-        
-        if checked:
-            self._start_periodic_timer(row)
-        else:
-            self._stop_periodic_timer(row)
-        
-        if row < len(self.messages):
-            self.messages[row]["periodic"] = checked
-            if spin_period:
-                self.messages[row]["period_ms"] = spin_period.value()
-            self.save_messages()
-    
-    def _start_periodic_timer(self, row: int):
-        """Start periodic timer for message at row."""
-        if not self.is_connected():
-            return
-        
-        self._stop_periodic_timer(row)
-        
-        spin_period = self.message_table.cellWidget(row, 5)
-        if not spin_period:
-            return
-        
-        period_ms = spin_period.value()
-        
-        timer = QTimer(self)
-        timer.timeout.connect(lambda: self._send_periodic_message(row))
-        timer.start(period_ms)
-        
-        self.periodic_timers[row] = timer
-        logger.debug(f"Started periodic timer for row {row} with period {period_ms}ms")
-    
-    def _stop_periodic_timer(self, row: int):
-        """Stop periodic timer for message at row."""
-        if row in self.periodic_timers:
-            self.periodic_timers[row].stop()
-            self.periodic_timers[row].deleteLater()
-            del self.periodic_timers[row]
-            logger.debug(f"Stopped periodic timer for row {row}")
-    
-    def _send_periodic_message(self, row: int):
-        """Send periodic message from row."""
-        if not self.is_connected():
-            self._stop_periodic_timer(row)
-            return
-        
-        # Skip if busy
-        if self.is_busy():
-            logger.debug(f"Skipped periodic message (row {row+1}): busy")
-            return
-        
-        if row >= len(self.messages):
-            return
-        
-        message_hex = self.messages[row]["message"]
-        name = self.messages[row]["name"]
-        
-        try:
-            uds_message = uiData_udsMessage.from_hex_string(message_hex)
-            self.send_message.emit(uds_message.uds_message, f"Periodic: {name}")
-        except ValueError as e:
-            logger.error(f"Periodic send failed for '{name}': {e}")
-            self.log_message.emit(f"Periodic message '{name}' failed: {e}", "ERROR")
+        elif col == 3:  # Name column - SAME protection as message column
+            if new_value:  # Only update if not empty
+                msg_row.name = new_value
+                self.save_messages()
+                self.log_message.emit(f"Updated name: {new_value}", "INFO")
+            else:  # Restore old value silently (may be from drag-drop)
+                item.setText(msg_row.name)
     
     # ==================== Sequential Sending Methods ====================
     
@@ -671,10 +685,11 @@ class MessageManager(QObject):
             chk_widget = self.message_table.cellWidget(row, 1)
             if chk_widget:
                 chk_sequence = chk_widget.findChild(QCheckBox)
-                if chk_sequence and chk_sequence.isChecked() and row < len(self.messages):
+                if chk_sequence and chk_sequence.isChecked() and row < len(self.message_rows):
+                    msg_row = self.message_rows[row]
                     sequence.append({
-                        'hex': self.messages[row]["message"],
-                        'name': self.messages[row]["name"]
+                        'hex': msg_row.message,
+                        'name': msg_row.name
                     })
         
         if not sequence:

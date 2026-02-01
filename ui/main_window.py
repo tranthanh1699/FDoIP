@@ -44,8 +44,8 @@ class MainWindow(QMainWindow):
         self.ui.setupUi(self)
         
         # Message queue system (FIFO queue for sequential sending)
-        self.send_queue = deque()  # Queue of (uds_bytes, description) tuples
-        self.is_sending_busy = False  # Flag to track if a send is in progress
+        self.send_queue      = deque()  # Queue of (uds_bytes, description) tuples
+        self.is_sending_busy = False    # Flag to track if a send is in progress
         
         # Worker thread for general tasks
         self.worker_thread: Optional[WorkerThread] = None
@@ -56,31 +56,31 @@ class MainWindow(QMainWindow):
         
         # Initialize log manager (must be after UI setup)
         self.log_manager = LogManager(
-            text_edit=self.ui.textEdit_log,
-            filter_checkboxes={
-                "INFO": self.ui.checkBox_filter_INFO,
-                "SEND": self.ui.checkBox_filter_SEND,
-                "RECV": self.ui.checkBox_filter_RECV,
-                "ERROR": self.ui.checkBox_filter_ERROR,
+            text_edit         = self.ui.textEdit_log,
+            filter_checkboxes = {
+                "INFO"   : self.ui.checkBox_filter_INFO,
+                "SEND"   : self.ui.checkBox_filter_SEND,
+                "RECV"   : self.ui.checkBox_filter_RECV,
+                "ERROR"  : self.ui.checkBox_filter_ERROR,
                 "WARNING": self.ui.checkBox_filter_WARNING
             },
-            auto_scroll_checkbox=self.ui.checkBox_auto_scroll_log,
-            auto_save_checkbox=self.ui.checkBox_auto_save_log,
-            log_path_line_edit=self.ui.lineEdit_log_path
+            auto_scroll_checkbox = self.ui.checkBox_auto_scroll_log,
+            auto_save_checkbox   = self.ui.checkBox_auto_save_log,
+            log_path_line_edit   = self.ui.lineEdit_log_path
         )
         
         # Initialize connection manager (must be after UI setup)
         self.connection_manager = ConnectionManager(
-            scan_button=self.ui.pushButton_scan,
-            connect_button=self.ui.pushButton_connect,
-            interface_combo=self.ui.comboBox_interface,
-            source_ip_edit=self.ui.lineEdit_source_ip,
-            source_port_edit=self.ui.lineEdit_source_port,
-            target_ip_edit=self.ui.lineEdit_target_ip,
-            target_port_edit=self.ui.lineEdit_target_port,
-            source_addr_edit=self.ui.lineEdit_source_addr,
-            target_addr_edit=self.ui.lineEdit_target_addr,
-            mac_edit=self.ui.lineEdit_mac
+            scan_button      = self.ui.pushButton_scan,
+            connect_button   = self.ui.pushButton_connect,
+            interface_combo  = self.ui.comboBox_interface,
+            source_ip_edit   = self.ui.lineEdit_source_ip,
+            source_port_edit = self.ui.lineEdit_source_port,
+            target_ip_edit   = self.ui.lineEdit_target_ip,
+            target_port_edit = self.ui.lineEdit_target_port,
+            source_addr_edit = self.ui.lineEdit_source_addr,
+            target_addr_edit = self.ui.lineEdit_target_addr,
+            mac_edit         = self.ui.lineEdit_mac
         )
         
         # Connect connection_manager signals
@@ -91,20 +91,20 @@ class MainWindow(QMainWindow):
         
         # Initialize message manager (must be after UI setup)
         self.message_manager = MessageManager(
-            message_table=self.ui.tableWidget_messages,
-            add_button=self.ui.pushButton_add_message,
-            edit_button=self.ui.pushButton_edit_message,
-            delete_button=self.ui.pushButton_delete_message,
-            send_sequence_button=self.ui.pushButton_send_sequence,
-            default_session_button=self.ui.pushButton_default_session,
-            extended_session_button=self.ui.pushButton_extended_session,
-            programming_session_button=self.ui.pushButton_programming_session,
-            tester_present_button=self.ui.pushButton_tester_present,
-            keep_session_checkbox=self.ui.checkBox_keep_session,
-            security_unlock_button=self.ui.pushButton_security_unlock,
-            security_level_combo=self.ui.comboBox_security_level,
-            is_connected_callback=self.connection_manager.is_device_connected,
-            is_busy_callback=lambda: self.is_sending_busy or self.is_worker_busy or len(self.send_queue) > 0
+            message_table              = self.ui.tableWidget_messages,
+            add_button                 = self.ui.pushButton_add_message,
+            edit_button                = self.ui.pushButton_edit_message,
+            delete_button              = self.ui.pushButton_delete_message,
+            send_sequence_button       = self.ui.pushButton_send_sequence,
+            default_session_button     = self.ui.pushButton_default_session,
+            extended_session_button    = self.ui.pushButton_extended_session,
+            programming_session_button = self.ui.pushButton_programming_session,
+            tester_present_button      = self.ui.pushButton_tester_present,
+            keep_session_checkbox      = self.ui.checkBox_keep_session,
+            security_unlock_button     = self.ui.pushButton_security_unlock,
+            security_level_combo       = self.ui.comboBox_security_level,
+            is_connected_callback      = self.connection_manager.is_device_connected,
+            is_busy_callback           = lambda: self.is_sending_busy or self.is_worker_busy or len(self.send_queue) > 0
         )
         
         # Connect message_manager signals
@@ -134,33 +134,6 @@ class MainWindow(QMainWindow):
         
         # Add status
         self.statusBar().showMessage("Ready")
-
-    def _on_test_clicked(self):
-        """
-        Call external exe with 4 hex args, capture output, and log result.
-        """
-        import subprocess
-        exe_path = os.path.join(SECA_TOOL_DIR, "key_caculator.exe")
-        hex_args = ["0x11", "0x22", "0x33", "0x44"]
-        try:
-            # Run the exe, pass args as command line input
-            proc = subprocess.Popen(
-                [exe_path],
-                stdin  = subprocess.PIPE,
-                stdout = subprocess.PIPE,
-                stderr = subprocess.PIPE,
-                text   = True
-            )
-            # Join args with space/newline as required by your exe
-            input_str = ' '.join(hex_args) + "\n"
-            out, err = proc.communicate(input=input_str, timeout=10)
-            
-            if proc.returncode != 0:
-                self.log_message(f"EXE error: {err.strip()}", "ERROR")
-            else:
-                self.log_message(f"EXE output: {out.strip()}", "INFO")
-        except Exception as e:
-            self.log_message(f"Failed to run exe: {e}", "ERROR")
         
     def _connect_signals(self):
         """Connect UI signals to slots."""
@@ -176,13 +149,10 @@ class MainWindow(QMainWindow):
         self.ui.actionExit.triggered.connect(self.close)
         self.ui.actionAbout.triggered.connect(self.on_about)
         
-        # Test button
-        self.ui.pushButton_test.clicked.connect(self._on_test_clicked)
-        
-        # Log auto-save controls
-        self.ui.checkBox_auto_scroll_log.toggled.connect(self.on_auto_scroll_log_toggled)
-        self.ui.checkBox_auto_save_log.toggled.connect(self.on_auto_save_log_toggled)
-        self.ui.pushButton_browse_log.clicked.connect(self.on_browse_log_path)
+        # Log auto-save controls (delegate to log_manager)
+        self.ui.checkBox_auto_scroll_log.toggled.connect(self.log_manager.on_auto_scroll_toggled)
+        self.ui.checkBox_auto_save_log.toggled.connect(self.log_manager.on_auto_save_toggled)
+        self.ui.pushButton_browse_log.clicked.connect(lambda: self.log_manager.on_browse_log_path(self))
     
     # ========== Connection State Handlers ==========
     
@@ -202,7 +172,7 @@ class MainWindow(QMainWindow):
         
         # Cleanup worker thread
         WorkerThread.cleanup_thread(self.worker_thread)
-        self.worker_thread = None
+        self.worker_thread  = None
         self.is_worker_busy = False
         
         # Close log file if open
@@ -378,7 +348,7 @@ class MainWindow(QMainWindow):
         
         if result["success"]:
             # Log response
-            data = result["response"]
+            data    = result["response"]
             hex_str = ' '.join(f'{b:02X}' for b in data)
             self.log_message(f"RX: {hex_str}", "RECV")
             self.log_message(f"   From: 0x{result['src_addr']:04X} → To: 0x{result['tgt_addr']:04X}", "INFO")
@@ -395,7 +365,7 @@ class MainWindow(QMainWindow):
             # Fatal errors require disconnect
             if result.get("fatal", False):
                 self.log_warning("Connection lost, disconnecting...")
-                self.disconnect_device()
+                self.connection_manager.disconnect()
     
     # ==================== Unified Message Sending Methods ====================
     
@@ -442,7 +412,7 @@ class MainWindow(QMainWindow):
         
         # Mark as busy
         self.is_sending_busy = True
-        self.is_worker_busy = True
+        self.is_worker_busy  = True
         
         # Log
         hex_str = ' '.join(f'{b:02X}' for b in uds_bytes)
@@ -450,7 +420,7 @@ class MainWindow(QMainWindow):
         
         # Cleanup old worker
         WorkerThread.cleanup_thread(self.worker_thread)
-        self.worker_thread = None
+        self.worker_thread  = None
         self.is_worker_busy = False
         
         # Send in worker thread
@@ -470,7 +440,7 @@ class MainWindow(QMainWindow):
         self.is_worker_busy = False
         
         if result["success"]:
-            response = result["response"]
+            response     = result["response"]
             response_hex = ' '.join(f'{b:02X}' for b in response)
             self.log_message(f"RX: {response_hex}", "RECV")
             self.log_message(f"   From: 0x{result['src_addr']:04X} → To: 0x{result['tgt_addr']:04X}", "INFO")
@@ -492,7 +462,7 @@ class MainWindow(QMainWindow):
             # Fatal errors require disconnect
             if result.get("fatal", False):
                 self.log_warning("Connection lost, disconnecting...")
-                self.disconnect_device()
+                self.connection_manager.disconnect()
                 return
         
         # Process next message in queue (if any)
@@ -520,37 +490,7 @@ class MainWindow(QMainWindow):
         )
     
     # ==================== Log Auto-Save Methods ====================
-    
-    def on_auto_scroll_log_toggled(self, checked: bool):
-        """Handle auto scroll checkbox toggle."""
-        logger.debug(f"Auto scroll: {'enabled' if checked else 'disabled'}")
-    
-    def on_auto_save_log_toggled(self, checked: bool):
-        """Handle auto-save log checkbox toggle - delegate to log_manager."""
-        self.log_manager.on_auto_save_toggled(checked)
-        if checked:
-            self.log_message(f"Auto-save log enabled: {self.log_manager.log_file_path}", "INFO")
-        else:
-            self.log_message("Auto-save log disabled", "INFO")
-    
-    def on_browse_log_path(self):
-        """Handle browse log path button click."""
-        from utils.config import DATA_DIR
-        LOG_DIR = os.path.join(os.path.dirname(DATA_DIR), ".log")
-        
-        # Get initial directory
-        initial_dir = os.path.dirname(self.log_manager.log_file_path) if self.log_manager.log_file_path else LOG_DIR
-        
-        filename, _ = QFileDialog.getSaveFileName(
-            self,
-            "Select Log File",
-            os.path.join(initial_dir, f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"),
-            "Log Files (*.log);;All Files (*)"
-        )
-        
-        if filename:
-            self.log_manager.set_log_file_path(filename)
-            self.log_message(f"Log file path updated: {filename}", "INFO")
+    # All log control methods have been moved to LogManager
 
 def run():
     """Run the application."""
@@ -562,21 +502,18 @@ def run():
     window = MainWindow()
     window.show()
 
-    # Save config on close
+    # Cleanup on close
     def on_close_event(event):
-        try:
-            config = window.get_config()
-            window.save_config_to_file(config)
-        except Exception:
-            pass
-        
         # Cleanup worker thread
         WorkerThread.cleanup_thread(window.worker_thread)
-        window.worker_thread = None
+        window.worker_thread  = None
         window.is_worker_busy = False
         
         # Close log file if open
         window.log_manager.close_log_file()
+        
+        # Config is auto-saved by ConnectionManager on connect
+        # No need to save again on close
         
         event.accept()
     window.closeEvent = on_close_event

@@ -1,0 +1,578 @@
+"""Automation Test Manager for DoIP UDS Tool.
+
+This module manages:
+- Automation test sequences
+- Expected response validation with pattern matching
+- Test execution and result reporting
+"""
+
+import os
+import json
+import re
+from typing import Optional, Callable
+from PyQt6.QtWidgets import (
+    QTableWidget, QPushButton, QCheckBox, QTableWidgetItem, 
+    QDialog, QWidget, QHBoxLayout, QHeaderView
+)
+from PyQt6.QtCore import Qt, pyqtSignal, QObject
+
+from .ui_data import uiData_udsMessage
+from utils.logger import get_logger
+from utils.config import (
+    COL_WIDTH_SEND_BTN,
+    COL_WIDTH_SEQ_CHECK,
+    COL_WIDTH_NAME
+)
+
+logger = get_logger(__name__)
+
+# Automation config file
+AUTOMATION_FILE = "config/automation.json"
+
+
+class AutomationRow:
+    """Represents one automation test case with expected response pattern."""
+    
+    def __init__(self, message: str = "", name: str = "", expected: str = ""):
+        """Initialize automation row.
+        
+        Args:
+            message: UDS message in hex format (e.g., "22 F1 90")
+            name: Descriptive name for the test case
+            expected: Expected response pattern (e.g., "62 F1 90 XX [17 bytes]")
+        """
+        self.message = message
+        self.name = name
+        self.expected = expected
+        self.last_result: Optional[str] = None  # "PASS", "FAIL", or error message
+        
+        # Widgets (created by build_widgets)
+        self.send_button  : Optional[QPushButton]      = None
+        self.seq_checkbox : Optional[QCheckBox]        = None
+        self.message_item : Optional[QTableWidgetItem] = None
+        self.name_item    : Optional[QTableWidgetItem] = None
+        self.expected_item: Optional[QTableWidgetItem] = None
+        self.result_item  : Optional[QTableWidgetItem] = None
+    
+    def to_dict(self) -> dict:
+        """Convert to dictionary for JSON serialization."""
+        return {
+            "message": self.message,
+            "name": self.name,
+            "expected": self.expected
+        }
+    
+    @staticmethod
+    def from_dict(data: dict) -> 'AutomationRow':
+        """Create AutomationRow from dictionary."""
+        return AutomationRow(
+            message=data.get("message", ""),
+            name=data.get("name", ""),
+            expected=data.get("expected", "")
+        )
+    
+    def build_widgets(self, row_index: int, table: QTableWidget, manager: 'AutomationManager'):
+        """Build and insert all widgets for this row into the table.
+        
+        Args:
+            row_index: Row index in table
+            table: QTableWidget to insert widgets into
+            manager: AutomationManager instance for callbacks
+        """
+        # Column 0: Send button
+        self.send_button = QPushButton("Test")
+        self.send_button.clicked.connect(lambda: manager.on_test_single(row_index))
+        table.setCellWidget(row_index, 0, self.send_button)
+        
+        # Column 1: Sequence checkbox
+        self.seq_checkbox = QCheckBox()
+        seq_widget = QWidget()
+        seq_layout = QHBoxLayout(seq_widget)
+        seq_layout.addWidget(self.seq_checkbox)
+        seq_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        seq_layout.setContentsMargins(0, 0, 0, 0)
+        table.setCellWidget(row_index, 1, seq_widget)
+        
+        # Column 2: Message (hex) - editable
+        self.message_item = QTableWidgetItem(self.message)
+        self.message_item.setFlags(self.message_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        table.setItem(row_index, 2, self.message_item)
+        
+        # Column 3: Name - editable
+        self.name_item = QTableWidgetItem(self.name)
+        self.name_item.setFlags(self.name_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        table.setItem(row_index, 3, self.name_item)
+        
+        # Column 4: Expected response pattern - editable
+        self.expected_item = QTableWidgetItem(self.expected)
+        self.expected_item.setFlags(self.expected_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        table.setItem(row_index, 4, self.expected_item)
+        
+        # Column 5: Result - read-only
+        self.result_item = QTableWidgetItem(self.last_result or "")
+        self.result_item.setFlags(self.result_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        table.setItem(row_index, 5, self.result_item)
+
+
+class AutomationManager(QObject):
+    """Manager for automation test sequences and validation.
+    
+    Signals:
+        log_message: Emitted when a log message should be displayed
+        send_message: Emitted when a UDS message should be sent (bytes, description)
+    """
+    
+    # Signals
+    log_message  = pyqtSignal(str, str)    # message, type (INFO/ERROR/WARNING)
+    send_message = pyqtSignal(bytes, str)  # uds_bytes, description
+    
+    def __init__(
+        self,
+        automation_table     : QTableWidget,
+        add_button           : QPushButton,
+        edit_button          : QPushButton,
+        delete_button        : QPushButton,
+        run_sequence_button  : QPushButton,
+        clear_results_button : QPushButton,
+        is_connected_callback: Callable[[], bool],
+        is_busy_callback     : Callable[[], bool]
+    ):
+        """Initialize automation manager.
+        
+        Args:
+            automation_table: QTableWidget for automation test cases
+            add_button: Button to add new test case
+            edit_button: Button to edit selected test case
+            delete_button: Button to delete test case(s)
+            run_sequence_button: Button to run test sequence
+            clear_results_button: Button to clear test results
+            is_connected_callback: Function to check if device is connected
+            is_busy_callback: Function to check if send operation is busy
+        """
+        super().__init__()
+        
+        # UI widgets
+        self.automation_table     = automation_table
+        self.add_button           = add_button
+        self.edit_button          = edit_button
+        self.delete_button        = delete_button
+        self.run_sequence_button  = run_sequence_button
+        self.clear_results_button = clear_results_button
+        
+        # Callbacks
+        self.is_connected = is_connected_callback
+        self.is_busy      = is_busy_callback
+        
+        # Automation test cases storage
+        self.automation_rows: list[AutomationRow] = []
+        
+        # Pending test (waiting for response)
+        self.pending_test: Optional[AutomationRow] = None
+        
+        # Connect signals
+        self._connect_signals()
+        
+        # Setup table columns
+        self._setup_automation_table_columns()
+    
+    def _connect_signals(self):
+        """Connect UI signals to slots."""
+        self.add_button.clicked.connect(self.on_add_test)
+        self.edit_button.clicked.connect(self.on_edit_test)
+        self.delete_button.clicked.connect(self.on_delete_test)
+        self.run_sequence_button.clicked.connect(self.on_run_sequence)
+        self.clear_results_button.clicked.connect(self.on_clear_results)
+        
+        self.automation_table.itemChanged.connect(self.on_item_changed)
+    
+    def _setup_automation_table_columns(self):
+        """Setup automation table column widths and resize modes."""
+        header = self.automation_table.horizontalHeader()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)  # Test button
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)  # Seq checkbox
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)  # Message
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)  # Name
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)  # Expected
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)  # Result
+        header.resizeSection(0, COL_WIDTH_SEND_BTN)
+        header.resizeSection(1, COL_WIDTH_SEQ_CHECK)
+        header.resizeSection(3, COL_WIDTH_NAME)
+        header.resizeSection(5, 100)  # Result column width
+    
+    def load_automation_tests(self):
+        """Load automation tests from file."""
+        if not os.path.exists(AUTOMATION_FILE):
+            self._create_default_tests()
+            return
+        
+        try:
+            with open(AUTOMATION_FILE, "r", encoding="utf-8") as f:
+                tests_data = json.load(f)
+            
+            self.automation_rows.clear()
+            for test_data in tests_data:
+                self.automation_rows.append(AutomationRow.from_dict(test_data))
+            
+            self._rebuild_table_display()
+            logger.info(f"Loaded {len(self.automation_rows)} automation test cases")
+            
+        except Exception as e:
+            logger.error(f"Failed to load automation tests: {e}")
+            self._create_default_tests()
+    
+    def save_automation_tests(self):
+        """Save automation tests to file."""
+        try:
+            # Ensure config directory exists
+            os.makedirs(os.path.dirname(AUTOMATION_FILE), exist_ok=True)
+            
+            # Convert to dict for JSON (data already synced via on_item_changed)
+            tests_data = [row.to_dict() for row in self.automation_rows]
+            
+            with open(AUTOMATION_FILE, "w", encoding="utf-8") as f:
+                json.dump(tests_data, f, indent=2)
+            
+            logger.debug(f"Saved {len(self.automation_rows)} automation test cases")
+            
+        except Exception as e:
+            logger.error(f"Failed to save automation tests: {e}")
+    
+    def _create_default_tests(self):
+        """Create default automation test cases."""
+        default_data = [
+            {
+                "name"    : "Read VIN",
+                "message" : "22 F1 90",
+                "expected": "62 F1 90 [17 bytes]"
+            },
+            {
+                "name"    : "Read ECU Serial",
+                "message" : "22 F1 8C",
+                "expected": "62 F1 8C XX XX XX XX"
+            },
+            {
+                "name"    : "Tester Present",
+                "message" : "3E 00",
+                "expected": "7E 00"
+            }
+        ]
+        
+        self.automation_rows.clear()
+        for test_data in default_data:
+            self.automation_rows.append(AutomationRow.from_dict(test_data))
+        
+        self._rebuild_table_display()
+        self.save_automation_tests()
+        logger.info("Created default automation test cases")
+    
+    def _rebuild_table_display(self):
+        """Rebuild table display from automation_rows."""
+        # Disconnect itemChanged to prevent spam during rebuild
+        try:
+            self.automation_table.itemChanged.disconnect(self.on_item_changed)
+        except:
+            pass
+        
+        # Clear table
+        self.automation_table.setRowCount(0)
+        
+        # Build each row
+        for row_index, auto_row in enumerate(self.automation_rows):
+            self.automation_table.insertRow(row_index)
+            auto_row.build_widgets(row_index, self.automation_table, self)
+        
+        # Reconnect itemChanged
+        self.automation_table.itemChanged.connect(self.on_item_changed)
+    
+    def on_add_test(self):
+        """Handle add test button click."""
+        # For now, add empty row - can create dialog later if needed
+        new_row = AutomationRow(message="", name="New Test", expected="")
+        self.automation_rows.append(new_row)
+        
+        self._rebuild_table_display()
+        self.save_automation_tests()
+        self.log_message.emit("Added new test case", "INFO")
+    
+    def on_edit_test(self):
+        """Handle edit test button click."""
+        current_row = self.automation_table.currentRow()
+        
+        if current_row < 0:
+            self.log_message.emit("No test case selected", "WARNING")
+            return
+        
+        # For now, just focus on message cell for editing
+        self.automation_table.setCurrentCell(current_row, 2)
+        self.automation_table.editItem(self.automation_table.item(current_row, 2))
+    
+    def on_delete_test(self):
+        """Handle delete test button click."""
+        checked_rows = []
+        for row in range(self.automation_table.rowCount()):
+            chk_widget = self.automation_table.cellWidget(row, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence and chk_sequence.isChecked():
+                    checked_rows.append(row)
+        
+        if not checked_rows:
+            current_row = self.automation_table.currentRow()
+            if current_row < 0:
+                self.log_message.emit("No test case selected", "WARNING")
+                return
+            checked_rows = [current_row]
+        
+        # Delete
+        checked_rows.sort(reverse=True)
+        for row in checked_rows:
+            if row < len(self.automation_rows):
+                self.automation_rows.pop(row)
+        
+        self._rebuild_table_display()
+        self.save_automation_tests()
+        
+        if len(checked_rows) == 1:
+            self.log_message.emit("Deleted test case", "INFO")
+        else:
+            self.log_message.emit(f"Deleted {len(checked_rows)} test cases", "INFO")
+    
+    def on_test_single(self, row):
+        """Run single test case (callback from AutomationRow.build_widgets)."""
+        if not self.is_connected():
+            self.log_message.emit("Not connected to device", "ERROR")
+            return
+        
+        if row >= len(self.automation_rows):
+            return
+        
+        auto_row = self.automation_rows[row]
+        
+        try:
+            uds_message = uiData_udsMessage.from_hex_string(auto_row.message)
+            
+            # Store pending test for response validation
+            self.pending_test = auto_row
+            
+            # Send message
+            self.send_message.emit(uds_message.uds_message, f"Test: {auto_row.name}")
+            self.log_message.emit(f"Running test: {auto_row.name}", "INFO")
+            
+        except ValueError as e:
+            self.log_message.emit(f"Invalid hex in test '{auto_row.name}': {e}", "ERROR")
+    
+    def on_run_sequence(self):
+        """Run all test cases marked for sequence."""
+        if not self.is_connected():
+            self.log_message.emit("Not connected to device", "ERROR")
+            return
+        
+        if self.is_busy():
+            self.log_message.emit("Cannot start test sequence: send operation in progress", "ERROR")
+            return
+        
+        sequence = []
+        for row in range(self.automation_table.rowCount()):
+            chk_widget = self.automation_table.cellWidget(row, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence and chk_sequence.isChecked() and row < len(self.automation_rows):
+                    sequence.append(self.automation_rows[row])
+        
+        if not sequence:
+            self.log_message.emit("No test cases selected for sequence", "WARNING")
+            return
+        
+        self.log_message.emit(f"Starting test sequence: {len(sequence)} test(s)", "INFO")
+        
+        # Queue all tests
+        for auto_row in sequence:
+            try:
+                uds_message = uiData_udsMessage.from_hex_string(auto_row.message)
+                # TODO: Need to handle sequence properly with response validation
+                self.send_message.emit(uds_message.uds_message, f"Test: {auto_row.name}")
+            except ValueError as e:
+                self.log_message.emit(f"Skipping '{auto_row.name}': {e}", "ERROR")
+    
+    def on_clear_results(self):
+        """Clear all test results."""
+        for auto_row in self.automation_rows:
+            auto_row.last_result = None
+            if auto_row.result_item:
+                auto_row.result_item.setText("")
+        
+        self.log_message.emit("Cleared all test results", "INFO")
+    
+    def on_item_changed(self, item: QTableWidgetItem):
+        """Handle cell edit - sync to AutomationRow."""
+        if not item:
+            return
+        
+        row = item.row()
+        col = item.column()
+        
+        if col not in [2, 3, 4] or row >= len(self.automation_rows):
+            return
+        
+        new_value = item.text().strip()
+        auto_row = self.automation_rows[row]
+        
+        if col == 2:  # Message column
+            try:
+                hex_str = new_value.replace('0x', '').replace('0X', '')
+                hex_str = hex_str.replace(',', ' ').replace('-', ' ').replace(':', ' ').replace(' ', '')
+                if hex_str and len(hex_str) % 2 == 0:
+                    bytes.fromhex(hex_str)
+                    auto_row.message = new_value
+                    self.save_automation_tests()
+                    self.log_message.emit(f"Updated message: {new_value}", "INFO")
+                else:
+                    item.setText(auto_row.message)
+            except ValueError:
+                item.setText(auto_row.message)
+        
+        elif col == 3:  # Name column
+            if new_value:
+                auto_row.name = new_value
+                self.save_automation_tests()
+                self.log_message.emit(f"Updated name: {new_value}", "INFO")
+            else:
+                item.setText(auto_row.name)
+        
+        elif col == 4:  # Expected pattern column
+            auto_row.expected = new_value
+            self.save_automation_tests()
+            self.log_message.emit(f"Updated expected: {new_value}", "INFO")
+    
+    def validate_response(self, response_bytes: bytes, auto_row: AutomationRow) -> tuple[bool, str]:
+        """Validate response against expected pattern.
+        
+        Args:
+            response_bytes: Actual response bytes from ECU
+            auto_row: AutomationRow with expected pattern
+        
+        Returns:
+            (is_valid, message) - True if valid, False otherwise with reason
+        
+        Pattern syntax:
+            - Exact bytes: "62 F1 90 01 02 03"
+            - Wildcard byte: "XX" matches any single byte
+            - Multiple bytes: "[n bytes]" matches n bytes of any value
+            - Combined: "62 F1 90 XX [17 bytes] 00"
+        """
+        try:
+            pattern = auto_row.expected.strip()
+            
+            if not pattern:
+                return True, "No expected pattern specified"
+            
+            # Convert response to hex string for comparison
+            response_hex = " ".join(f"{b:02X}" for b in response_bytes)
+            
+            # Parse pattern
+            pattern_parts = []
+            tokens        = pattern.upper().split()
+            
+            i = 0
+            while i < len(tokens):
+                token = tokens[i]
+                
+                # Check for [n bytes] pattern
+                if token == "[" and i + 2 < len(tokens) and tokens[i + 2] == "]":
+                    try:
+                        n_bytes = int(tokens[i + 1])
+                        pattern_parts.append(("multi_wildcard", n_bytes))
+                        i += 3
+                        continue
+                    except ValueError:
+                        pass
+                
+                # Check for [n
+                if token.startswith("[") and "BYTES" in token.upper():
+                    match = re.match(r'\[(\d+)\s*BYTES?\]', token.upper())
+                    if match:
+                        n_bytes = int(match.group(1))
+                        pattern_parts.append(("multi_wildcard", n_bytes))
+                        i += 1
+                        continue
+                
+                # Wildcard
+                if token == "XX":
+                    pattern_parts.append(("wildcard", None))
+                    i += 1
+                    continue
+                
+                # Exact hex byte
+                try:
+                    byte_val = int(token, 16)
+                    pattern_parts.append(("exact", byte_val))
+                    i += 1
+                except ValueError:
+                    return False, f"Invalid pattern token: {token}"
+            
+            # Validate response against pattern
+            response_idx = 0
+            pattern_idx  = 0
+            
+            while pattern_idx < len(pattern_parts):
+                part_type, part_value = pattern_parts[pattern_idx]
+                
+                if response_idx >= len(response_bytes):
+                    return False, f"Response too short (expected more bytes at position {response_idx})"
+                
+                if part_type == "exact":
+                    if response_bytes[response_idx] != part_value:
+                        return False, f"Mismatch at byte {response_idx}: expected {part_value:02X}, got {response_bytes[response_idx]:02X}"
+                    response_idx += 1
+                
+                elif part_type == "wildcard":
+                    response_idx += 1
+                
+                elif part_type == "multi_wildcard":
+                    if response_idx + part_value > len(response_bytes):
+                        return False, f"Response too short for [{part_value} bytes] at position {response_idx}"
+                    response_idx += part_value
+                
+                pattern_idx += 1
+            
+            # Check if response has extra bytes
+            if response_idx < len(response_bytes):
+                return False, f"Response has extra bytes: expected {response_idx}, got {len(response_bytes)}"
+            
+            return True, "PASS"
+            
+        except Exception as e:
+            logger.error(f"Error validating response: {e}")
+            return False, f"Validation error: {e}"
+    
+    def on_response_received(self, response_bytes: bytes):
+        """Called when response is received - validate against pending test.
+        
+        Args:
+            response_bytes: Response bytes from ECU
+        """
+        if not self.pending_test:
+            return
+        
+        auto_row          = self.pending_test
+        self.pending_test = None
+        
+        # Validate response
+        is_valid, message = self.validate_response(response_bytes, auto_row)
+        
+        # Update result
+        auto_row.last_result = message
+        
+        if auto_row.result_item:
+            auto_row.result_item.setText(message)
+            
+            # Color code result
+            if is_valid:
+                auto_row.result_item.setBackground(Qt.GlobalColor.green)
+            else:
+                auto_row.result_item.setBackground(Qt.GlobalColor.red)
+        
+        # Log result
+        result_type = "INFO" if is_valid else "ERROR"
+        self.log_message.emit(f"Test '{auto_row.name}': {message}", result_type)

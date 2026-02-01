@@ -18,6 +18,7 @@ from .threading import WorkerThread
 from .log_manager import LogManager
 from .connection_manager import ConnectionManager
 from .message_manager import MessageManager
+from .automation_manager import AutomationManager
 
 from fdoip import (
     DoIPSession,
@@ -111,6 +112,22 @@ class MainWindow(QMainWindow):
         self.message_manager.log_message.connect(self.log_manager.log_message)
         self.message_manager.send_message.connect(self._queue_and_send_uds)
         
+        # Initialize automation manager (must be after UI setup)
+        self.automation_manager = AutomationManager(
+            automation_table    = self.ui.tableWidget_automation,
+            add_button          = self.ui.pushButton_add_test,
+            edit_button         = self.ui.pushButton_edit_test,
+            delete_button       = self.ui.pushButton_delete_test,
+            run_sequence_button = self.ui.pushButton_run_sequence,
+            clear_results_button= self.ui.pushButton_clear_results,
+            is_connected_callback = self.connection_manager.is_device_connected,
+            is_busy_callback    = lambda: self.is_sending_busy or self.is_worker_busy or len(self.send_queue) > 0
+        )
+        
+        # Connect automation_manager signals
+        self.automation_manager.log_message.connect(self.log_manager.log_message)
+        self.automation_manager.send_message.connect(self._queue_and_send_uds)
+        
         # Set auto-scroll checkbox initial state
         self.ui.checkBox_auto_scroll_log.setChecked(True)
         
@@ -119,6 +136,9 @@ class MainWindow(QMainWindow):
 
         # Load message library
         self.message_manager.load_messages()
+        
+        # Load automation tests
+        self.automation_manager.load_automation_tests()
         
         # Load last connection config if exists
         self.connection_manager.load_last_connection()
@@ -359,6 +379,9 @@ class MainWindow(QMainWindow):
                     self.log_warning(f"   Negative Response (NRC: 0x{data[2]:02X})")
                 else:
                     self.log_message(f"   Positive Response (Service: 0x{data[0]:02X})", "INFO")
+            
+            # Notify automation manager of response for validation
+            self.automation_manager.on_response_received(data)
         else:
             self.log_error(result["error"])
             

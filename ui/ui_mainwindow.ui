@@ -503,6 +503,20 @@
               </widget>
              </item>
              <item>
+              <widget class="QPushButton" name="pushButton_import_tests">
+               <property name="text">
+                <string>Import JSON</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_export_tests">
+               <property name="text">
+                <string>Export JSON</string>
+               </property>
+              </widget>
+             </item>
+             <item>
               <spacer name="horizontalSpacer_auto">
                <property name="orientation">
                 <enum>Qt::Horizontal</enum>

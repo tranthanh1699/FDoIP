@@ -21,14 +21,11 @@ from utils.logger import get_logger
 from utils.config import (
     COL_WIDTH_SEND_BTN,
     COL_WIDTH_SEQ_CHECK,
-    COL_WIDTH_NAME
+    COL_WIDTH_NAME,
+    AUTOMATION_FILE
 )
 
 logger = get_logger(__name__)
-
-# Automation config file
-AUTOMATION_FILE = "config/automation.json"
-
 
 class AutomationRow:
     """Represents one automation test case with expected response pattern."""
@@ -41,8 +38,8 @@ class AutomationRow:
             name: Descriptive name for the test case
             expected: Expected response pattern (e.g., "62 F1 90 XX [17 bytes]")
         """
-        self.message = message
-        self.name = name
+        self.message  = message
+        self.name     = name
         self.expected = expected
         self.last_result: Optional[str] = None  # "PASS", "FAIL", or error message
         
@@ -132,6 +129,8 @@ class AutomationManager(QObject):
         add_button           : QPushButton,
         edit_button          : QPushButton,
         delete_button        : QPushButton,
+        import_button        : QPushButton,
+        export_button        : QPushButton,
         run_sequence_button  : QPushButton,
         clear_results_button : QPushButton,
         is_connected_callback: Callable[[], bool],
@@ -144,6 +143,8 @@ class AutomationManager(QObject):
             add_button: Button to add new test case
             edit_button: Button to edit selected test case
             delete_button: Button to delete test case(s)
+            import_button: Button to import tests from JSON
+            export_button: Button to export tests to JSON
             run_sequence_button: Button to run test sequence
             clear_results_button: Button to clear test results
             is_connected_callback: Function to check if device is connected
@@ -156,6 +157,8 @@ class AutomationManager(QObject):
         self.add_button           = add_button
         self.edit_button          = edit_button
         self.delete_button        = delete_button
+        self.import_button        = import_button
+        self.export_button        = export_button
         self.run_sequence_button  = run_sequence_button
         self.clear_results_button = clear_results_button
         
@@ -180,6 +183,8 @@ class AutomationManager(QObject):
         self.add_button.clicked.connect(self.on_add_test)
         self.edit_button.clicked.connect(self.on_edit_test)
         self.delete_button.clicked.connect(self.on_delete_test)
+        self.import_button.clicked.connect(self.on_import_clicked)
+        self.export_button.clicked.connect(self.on_export_clicked)
         self.run_sequence_button.clicked.connect(self.on_run_sequence)
         self.clear_results_button.clicked.connect(self.on_clear_results)
         
@@ -397,12 +402,96 @@ class AutomationManager(QObject):
     
     def on_clear_results(self):
         """Clear all test results."""
-        for auto_row in self.automation_rows:
+        for row_index, auto_row in enumerate(self.automation_rows):
             auto_row.last_result = None
-            if auto_row.result_item:
-                auto_row.result_item.setText("")
+            result_item = self.automation_table.item(row_index, 5)
+            if result_item:
+                result_item.setText("")
+                result_item.setBackground(Qt.GlobalColor.white)
         
         self.log_message.emit("Cleared all test results", "INFO")
+    
+    def on_import_clicked(self):
+        """Handle import button click - open file dialog."""
+        from PyQt6.QtWidgets import QFileDialog
+        
+        file_path, _ = QFileDialog.getOpenFileName(
+            None,
+            "Import Automation Tests",
+            "",
+            "JSON Files (*.json);;All Files (*.*)"
+        )
+        
+        if file_path:
+            self.import_from_json(file_path)
+    
+    def on_export_clicked(self):
+        """Handle export button click - open file dialog."""
+        from PyQt6.QtWidgets import QFileDialog
+        
+        file_path, _ = QFileDialog.getSaveFileName(
+            None,
+            "Export Automation Tests",
+            "automation_tests.json",
+            "JSON Files (*.json);;All Files (*.*)"
+        )
+        
+        if file_path:
+            self.export_to_json(file_path)
+    
+    def export_to_json(self, file_path: str):
+        """Export automation tests to JSON file.
+        
+        Args:
+            file_path: Path to export file
+        """
+        try:
+            tests_data = [row.to_dict() for row in self.automation_rows]
+            
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump(tests_data, f, indent=2)
+            
+            self.log_message.emit(f"Exported {len(tests_data)} tests to {file_path}", "INFO")
+            logger.info(f"Exported automation tests to {file_path}")
+            
+        except Exception as e:
+            self.log_message.emit(f"Export failed: {e}", "ERROR")
+            logger.error(f"Failed to export automation tests: {e}")
+    
+    def import_from_json(self, file_path: str):
+        """Import automation tests from JSON file.
+        
+        Args:
+            file_path: Path to import file
+        """
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                tests_data = json.load(f)
+            
+            # Validate data format
+            if not isinstance(tests_data, list):
+                raise ValueError("JSON file must contain a list of test cases")
+            
+            # Convert to AutomationRow objects
+            self.automation_rows.clear()
+            for test_data in tests_data:
+                self.automation_rows.append(AutomationRow.from_dict(test_data))
+            
+            # Rebuild table
+            self._rebuild_table_display()
+            
+            # Save to default location
+            self.save_automation_tests()
+            
+            self.log_message.emit(f"Imported {len(tests_data)} tests from {file_path}", "INFO")
+            logger.info(f"Imported automation tests from {file_path}")
+            
+        except json.JSONDecodeError as e:
+            self.log_message.emit(f"Invalid JSON format: {e}", "ERROR")
+            logger.error(f"Failed to parse JSON: {e}")
+        except Exception as e:
+            self.log_message.emit(f"Import failed: {e}", "ERROR")
+            logger.error(f"Failed to import automation tests: {e}")
     
     def on_item_changed(self, item: QTableWidgetItem):
         """Handle cell edit - sync to AutomationRow."""
@@ -553,6 +642,7 @@ class AutomationManager(QObject):
             response_bytes: Response bytes from ECU
         """
         if not self.pending_test:
+            logger.debug("No pending test for response validation")
             return
         
         auto_row          = self.pending_test
@@ -564,14 +654,24 @@ class AutomationManager(QObject):
         # Update result
         auto_row.last_result = message
         
-        if auto_row.result_item:
-            auto_row.result_item.setText(message)
+        # Find row index to update result item in table
+        try:
+            row_index = self.automation_rows.index(auto_row)
+            result_item = self.automation_table.item(row_index, 5)  # Column 5 = Result
             
-            # Color code result
-            if is_valid:
-                auto_row.result_item.setBackground(Qt.GlobalColor.green)
+            if result_item:
+                result_item.setText(message)
+                
+                # Color code result
+                if is_valid:
+                    result_item.setBackground(Qt.GlobalColor.green)
+                else:
+                    result_item.setBackground(Qt.GlobalColor.red)
             else:
-                auto_row.result_item.setBackground(Qt.GlobalColor.red)
+                logger.warning(f"Result item not found for row {row_index}")
+                
+        except ValueError:
+            logger.error("AutomationRow not found in automation_rows list")
         
         # Log result
         result_type = "INFO" if is_valid else "ERROR"

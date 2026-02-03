@@ -118,6 +118,8 @@ class MainWindow(QMainWindow):
             add_button          = self.ui.pushButton_add_test,
             edit_button         = self.ui.pushButton_edit_test,
             delete_button       = self.ui.pushButton_delete_test,
+            import_button       = self.ui.pushButton_import_tests,
+            export_button       = self.ui.pushButton_export_tests,
             run_sequence_button = self.ui.pushButton_run_sequence,
             clear_results_button= self.ui.pushButton_clear_results,
             is_connected_callback = self.connection_manager.is_device_connected,

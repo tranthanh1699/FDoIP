@@ -90,19 +90,19 @@ class AutomationRow:
         seq_layout.setContentsMargins(0, 0, 0, 0)
         table.setCellWidget(row_index, 1, seq_widget)
         
-        # Column 2: Message (hex) - editable
+        # Column 2: Message (hex) - editable + draggable
         self.message_item = QTableWidgetItem(self.message)
-        self.message_item.setFlags(self.message_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        self.message_item.setFlags(self.message_item.flags() | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled)
         table.setItem(row_index, 2, self.message_item)
         
-        # Column 3: Name - editable
+        # Column 3: Name - editable + draggable (SAME FLAGS to avoid drag issues)
         self.name_item = QTableWidgetItem(self.name)
-        self.name_item.setFlags(self.name_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        self.name_item.setFlags(self.name_item.flags() | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled)
         table.setItem(row_index, 3, self.name_item)
         
-        # Column 4: Expected response pattern - editable
+        # Column 4: Expected response pattern - editable + draggable (SAME FLAGS)
         self.expected_item = QTableWidgetItem(self.expected)
-        self.expected_item.setFlags(self.expected_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        self.expected_item.setFlags(self.expected_item.flags() | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsDragEnabled)
         table.setItem(row_index, 4, self.expected_item)
         
         # Column 5: Result - read-only
@@ -189,6 +189,70 @@ class AutomationManager(QObject):
         self.clear_results_button.clicked.connect(self.on_clear_results)
         
         self.automation_table.itemChanged.connect(self.on_item_changed)
+        
+        # Override dropEvent via subclass for drag-drop support
+        class DragDropAutomationTable(QTableWidget):
+            def __init__(self, parent, manager):
+                super().__init__(parent)
+                self.manager = manager
+            
+            def dropEvent(self, event):
+                """Override drop to handle reordering - swap AutomationRow objects."""
+                if event.source() == self:
+                    # Get source and destination rows
+                    source_row = self.currentRow()
+                    drop_pos = event.position().toPoint() if hasattr(event.position(), 'toPoint') else event.pos()
+                    dest_row = self.indexAt(drop_pos).row()
+                    
+                    if source_row >= 0 and dest_row >= 0 and source_row != dest_row:
+                        # Swap AutomationRow objects (they already have correct data)
+                        auto_row = self.manager.automation_rows.pop(source_row)
+                        self.manager.automation_rows.insert(dest_row, auto_row)
+                        
+                        # Rebuild entire table display (handles signal disconnect internally)
+                        self.manager._rebuild_table_display()
+                        
+                        # Select moved row
+                        self.selectRow(dest_row)
+                        
+                        # Save
+                        self.manager.save_automation_tests()
+                        self.manager.log_message.emit("Test order updated", "INFO")
+                    
+                    # Always accept to prevent Qt from moving items
+                    event.accept()
+                    return
+                
+                # Fallback to default for external drops
+                super().dropEvent(event)
+        
+        # Replace table class (monkey patch)
+        original_table = self.automation_table
+        new_table = DragDropAutomationTable(original_table.parent(), self)
+        new_table.setObjectName(original_table.objectName())
+        
+        # Copy all properties
+        new_table.setGeometry(original_table.geometry())
+        new_table.setColumnCount(original_table.columnCount())
+        new_table.setHorizontalHeaderLabels([original_table.horizontalHeaderItem(i).text() for i in range(original_table.columnCount())])
+        new_table.setEditTriggers(original_table.editTriggers())
+        new_table.setSelectionMode(original_table.selectionMode())
+        new_table.setSelectionBehavior(original_table.selectionBehavior())
+        new_table.setDragDropMode(original_table.dragDropMode())
+        new_table.setDefaultDropAction(original_table.defaultDropAction())
+        
+        # Replace in layout
+        layout = original_table.parent().layout()
+        if layout:
+            layout.replaceWidget(original_table, new_table)
+        
+        original_table.setParent(None)
+        original_table.deleteLater()
+        
+        self.automation_table = new_table
+        
+        # Reconnect signals to new table
+        self.automation_table.itemChanged.connect(self.on_item_changed)
     
     def _setup_automation_table_columns(self):
         """Setup automation table column widths and resize modes."""
@@ -204,6 +268,44 @@ class AutomationManager(QObject):
         header.resizeSection(1, COL_WIDTH_SEQ_CHECK)
         header.resizeSection(3, COL_WIDTH_NAME)
         header.resizeSection(5, 100)  # Result column width
+        
+        # Setup select all/none functionality on column 1 header click
+        self._setup_select_all_header()
+    
+    def _setup_select_all_header(self):
+        """Setup header click to toggle all sequence checkboxes."""
+        # Track select all state
+        self._all_selected = False
+        
+        # Change column 1 header text to indicate clickable
+        self.automation_table.horizontalHeaderItem(1).setText("[-]")  # Initial/unknown state
+        self.automation_table.horizontalHeaderItem(1).setToolTip("Click to select/unselect all")
+        
+        # Connect header click signal
+        header = self.automation_table.horizontalHeader()
+        header.sectionClicked.connect(self._on_header_clicked)
+    
+    def _on_header_clicked(self, logical_index):
+        """Handle header click - toggle all checkboxes if column 1."""
+        if logical_index != 1:  # Only column 1 (sequence)
+            return
+        
+        # Toggle state
+        self._all_selected = not self._all_selected
+        
+        # Update all checkboxes
+        for row in range(self.automation_table.rowCount()):
+            chk_widget = self.automation_table.cellWidget(row, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence:
+                    chk_sequence.setChecked(self._all_selected)
+        
+        # Update header text
+        if self._all_selected:
+            self.automation_table.horizontalHeaderItem(1).setText("[X]")  # Checked
+        else:
+            self.automation_table.horizontalHeaderItem(1).setText("[ ]")  # Unchecked
     
     def load_automation_tests(self):
         """Load automation tests from file."""
@@ -527,12 +629,18 @@ class AutomationManager(QObject):
                 self.save_automation_tests()
                 self.log_message.emit(f"Updated name: {new_value}", "INFO")
             else:
-                item.setText(auto_row.name)
+                item.setText(auto_row.name)  # Restore old value (drag-drop protection)
         
-        elif col == 4:  # Expected pattern column
-            auto_row.expected = new_value
-            self.save_automation_tests()
-            self.log_message.emit(f"Updated expected: {new_value}", "INFO")
+        elif col == 4:  # Expected pattern column - SAME protection as other columns
+            # Allow empty expected (some tests may not need validation)
+            # But restore old value if drag-drop cleared it unintentionally
+            if new_value or not auto_row.expected:
+                auto_row.expected = new_value
+                self.save_automation_tests()
+                if new_value:
+                    self.log_message.emit(f"Updated expected: {new_value}", "INFO")
+            else:
+                item.setText(auto_row.expected)  # Restore old value (drag-drop protection)
     
     def validate_response(self, response_bytes: bytes, auto_row: AutomationRow) -> tuple[bool, str]:
         """Validate response against expected pattern.

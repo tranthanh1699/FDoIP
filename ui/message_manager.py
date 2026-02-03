@@ -349,6 +349,44 @@ class MessageManager(QObject):
         header.resizeSection(3, COL_WIDTH_NAME)
         header.resizeSection(4, COL_WIDTH_PERIODIC_CHECK)
         header.resizeSection(5, COL_WIDTH_PERIOD_SPIN)
+        
+        # Setup select all/none functionality on column 1 header click
+        self._setup_select_all_header()
+    
+    def _setup_select_all_header(self):
+        """Setup header click to toggle all sequence checkboxes."""
+        # Track select all state
+        self._all_selected = False
+        
+        # Change column 1 header text to indicate clickable
+        self.message_table.horizontalHeaderItem(1).setText("[-]")  # Initial/unknown state
+        self.message_table.horizontalHeaderItem(1).setToolTip("Click to select/unselect all")
+        
+        # Connect header click signal
+        header = self.message_table.horizontalHeader()
+        header.sectionClicked.connect(self._on_header_clicked)
+    
+    def _on_header_clicked(self, logical_index):
+        """Handle header click - toggle all checkboxes if column 1."""
+        if logical_index != 1:  # Only column 1 (sequence)
+            return
+        
+        # Toggle state
+        self._all_selected = not self._all_selected
+        
+        # Update all checkboxes
+        for row in range(self.message_table.rowCount()):
+            chk_widget = self.message_table.cellWidget(row, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence:
+                    chk_sequence.setChecked(self._all_selected)
+        
+        # Update header text
+        if self._all_selected:
+            self.message_table.horizontalHeaderItem(1).setText("[X]")  # Checked
+        else:
+            self.message_table.horizontalHeaderItem(1).setText("[ ]")  # Unchecked
     
     def set_diagnostic_buttons_enabled(self, enabled: bool):
         """Enable or disable all diagnostic operation buttons.

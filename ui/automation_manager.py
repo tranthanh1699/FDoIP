@@ -497,7 +497,9 @@ class AutomationManager(QObject):
         for auto_row in sequence:
             try:
                 uds_message = uiData_udsMessage.from_hex_string(auto_row.message)
-                # TODO: Need to handle sequence properly with response validation
+                # Store pending test for response validation
+                self.pending_test = auto_row
+                # Send message
                 self.send_message.emit(uds_message.uds_message, f"Test: {auto_row.name}")
             except ValueError as e:
                 self.log_message.emit(f"Skipping '{auto_row.name}': {e}", "ERROR")
@@ -510,6 +512,17 @@ class AutomationManager(QObject):
             if result_item:
                 result_item.setText("")
                 result_item.setBackground(Qt.GlobalColor.white)
+            
+            # Uncheck sequence checkbox
+            chk_widget = self.automation_table.cellWidget(row_index, 1)
+            if chk_widget:
+                chk_sequence = chk_widget.findChild(QCheckBox)
+                if chk_sequence:
+                    chk_sequence.setChecked(False)
+        
+        # Reset header checkbox state
+        self._all_selected = False
+        self.automation_table.horizontalHeaderItem(1).setText("[-]")
         
         self.log_message.emit("Cleared all test results", "INFO")
     

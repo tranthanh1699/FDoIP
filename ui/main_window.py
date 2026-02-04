@@ -192,6 +192,9 @@ class MainWindow(QMainWindow):
         self.send_queue.clear()
         self.is_sending_busy = False
         
+        # Clear automation pending tests queue
+        self.automation_manager.clear_pending_tests()
+        
         # Cleanup worker thread
         WorkerThread.cleanup_thread(self.worker_thread)
         self.worker_thread  = None
@@ -365,7 +368,35 @@ class MainWindow(QMainWindow):
             }
     
     # ==================== Unified Message Sending Methods ====================
-    
+
+    def _on_send_finished(self, result: dict):
+        """Handle send result (runs in main thread)."""
+        self.ui.pushButton_send.setEnabled(True)
+        
+        if result["success"]:
+            # Log response
+            data    = result["response"]
+            hex_str = ' '.join(f'{b:02X}' for b in data)
+            self.log_message(f"RX: {hex_str}", "RECV")
+            self.log_message(f"   From: 0x{result['src_addr']:04X} → To: 0x{result['tgt_addr']:04X}", "INFO")
+            
+            # Parse response type
+            if len(data) > 0:
+                if data[0] == 0x7F and len(data) >= 3:
+                    self.log_warning(f"   Negative Response (NRC: 0x{data[2]:02X})")
+                else:
+                    self.log_message(f"   Positive Response (Service: 0x{data[0]:02X})", "INFO")
+            
+            # Notify automation manager of response for validation
+            self.automation_manager.on_response_received(data)
+        else:
+            self.log_error(result["error"])
+            
+            # Fatal errors require disconnect
+            if result.get("fatal", False):
+                self.log_warning("Connection lost, disconnecting...")
+                self.connection_manager.disconnect()
+
     def _queue_and_send_uds(self, uds_bytes: bytes, description: str = "UDS Message"):
         """
         Queue UDS message for sending. If no send is in progress, send immediately.

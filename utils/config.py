@@ -21,8 +21,11 @@ AUTOMATION_FILE     = os.path.join(DATA_DIR, "automation.json")
 PERIODIC_SEND_STEP_MS = 10  # Step for periodic send time adjustment (ms)
 
 # Message table column widths (px)
-COL_WIDTH_SEND_BTN = 45
-COL_WIDTH_SEQ_CHECK = 40
-COL_WIDTH_NAME = 150
+COL_WIDTH_SEND_BTN       = 45
+COL_WIDTH_SEQ_CHECK      = 40
+COL_WIDTH_NAME           = 150
 COL_WIDTH_PERIODIC_CHECK = 50
-COL_WIDTH_PERIOD_SPIN = 85
+COL_WIDTH_PERIOD_SPIN    = 85
+
+# Default timeout for test response (milliseconds)
+DEFAULT_TEST_TIMEOUT_MS = 5000

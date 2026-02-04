@@ -9,6 +9,8 @@ This module manages:
 import os
 import json
 import re
+import time
+from collections import deque
 from typing import Optional, Callable
 from PyQt6.QtWidgets import (
     QTableWidget, QPushButton, QCheckBox, QTableWidgetItem, 
@@ -22,7 +24,8 @@ from utils.config import (
     COL_WIDTH_SEND_BTN,
     COL_WIDTH_SEQ_CHECK,
     COL_WIDTH_NAME,
-    AUTOMATION_FILE
+    AUTOMATION_FILE,
+    DEFAULT_TEST_TIMEOUT_MS
 )
 
 logger = get_logger(__name__)
@@ -169,8 +172,9 @@ class AutomationManager(QObject):
         # Automation test cases storage
         self.automation_rows: list[AutomationRow] = []
         
-        # Pending test (waiting for response)
-        self.pending_test: Optional[AutomationRow] = None
+        # Pending tests queue: (AutomationRow, sent_timestamp, timeout_ms)
+        # Using deque for efficient FIFO operations
+        self.pending_tests: deque[tuple[AutomationRow, float, int]] = deque()
         
         # Connect signals
         self._connect_signals()
@@ -459,8 +463,10 @@ class AutomationManager(QObject):
         try:
             uds_message = uiData_udsMessage.from_hex_string(auto_row.message)
             
-            # Store pending test for response validation
-            self.pending_test = auto_row
+            # Add to pending queue with timestamp and timeout
+            sent_time = time.time()
+            timeout_ms = DEFAULT_TEST_TIMEOUT_MS
+            self.pending_tests.append((auto_row, sent_time, timeout_ms))
             
             # Send message
             self.send_message.emit(uds_message.uds_message, f"Test: {auto_row.name}")
@@ -493,13 +499,19 @@ class AutomationManager(QObject):
         
         self.log_message.emit(f"Starting test sequence: {len(sequence)} test(s)", "INFO")
         
-        # Queue all tests
+        # Queue all tests with metadata
+        sent_time = time.time()
+        timeout_ms = DEFAULT_TEST_TIMEOUT_MS
+        
         for auto_row in sequence:
             try:
                 uds_message = uiData_udsMessage.from_hex_string(auto_row.message)
-                # Store pending test for response validation
-                self.pending_test = auto_row
-                # Send message
+                
+                # Add to pending queue with timestamp
+                self.pending_tests.append((auto_row, sent_time, timeout_ms))
+                sent_time += 0.001  # Slight offset to maintain order
+                
+                # Queue message for sending
                 self.send_message.emit(uds_message.uds_message, f"Test: {auto_row.name}")
             except ValueError as e:
                 self.log_message.emit(f"Skipping '{auto_row.name}': {e}", "ERROR")
@@ -525,6 +537,20 @@ class AutomationManager(QObject):
         self.automation_table.horizontalHeaderItem(1).setText("[-]")
         
         self.log_message.emit("Cleared all test results", "INFO")
+    
+    def clear_pending_tests(self):
+        """Clear all pending tests from queue.
+        
+        Call this when:
+        - User disconnects from device
+        - User wants to stop sequence
+        - Need to reset test state
+        """
+        if self.pending_tests:
+            count = len(self.pending_tests)
+            self.pending_tests.clear()
+            self.log_message.emit(f"Cleared {count} pending test(s) from queue", "INFO")
+            logger.info(f"Cleared {count} pending tests")
     
     def on_import_clicked(self):
         """Handle import button click - open file dialog."""
@@ -762,12 +788,36 @@ class AutomationManager(QObject):
         Args:
             response_bytes: Response bytes from ECU
         """
-        if not self.pending_test:
+        if not self.pending_tests:
             logger.debug("No pending test for response validation")
             return
         
-        auto_row          = self.pending_test
-        self.pending_test = None
+        # Pop next test from queue (FIFO)
+        auto_row, sent_time, timeout_ms = self.pending_tests.popleft()
+        
+        # Check timeout
+        elapsed_ms = (time.time() - sent_time) * 1000
+        if elapsed_ms > timeout_ms:
+            self.log_message.emit(
+                f"Test '{auto_row.name}' timeout ({elapsed_ms:.0f}ms > {timeout_ms}ms), skipping validation",
+                "WARNING"
+            )
+            logger.warning(f"Test timeout: {auto_row.name}, elapsed={elapsed_ms:.0f}ms")
+            
+            # Update result as timeout
+            auto_row.last_result = f"TIMEOUT ({elapsed_ms:.0f}ms)"
+            
+            try:
+                row_index = self.automation_rows.index(auto_row)
+                result_item = self.automation_table.item(row_index, 5)
+                
+                if result_item:
+                    result_item.setText(auto_row.last_result)
+                    result_item.setBackground(Qt.GlobalColor.yellow)  # Yellow for timeout
+            except ValueError:
+                logger.error("AutomationRow not found in automation_rows list")
+            
+            return
         
         # Validate response
         is_valid, message = self.validate_response(response_bytes, auto_row)
@@ -794,6 +844,7 @@ class AutomationManager(QObject):
         except ValueError:
             logger.error("AutomationRow not found in automation_rows list")
         
-        # Log result
+        # Log result with elapsed time
+        elapsed_ms = (time.time() - sent_time) * 1000
         result_type = "INFO" if is_valid else "ERROR"
-        self.log_message.emit(f"Test '{auto_row.name}': {message}", result_type)
+        self.log_message.emit(f"Test '{auto_row.name}': {message} ({elapsed_ms:.0f}ms)", result_type)

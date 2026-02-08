@@ -18,6 +18,7 @@ from .threading import WorkerThread
 from .log_manager import LogManager
 from .connection_manager import ConnectionManager
 from .message_manager import MessageManager
+from .automation_manager import AutomationManager
 
 from fdoip import (
     DoIPSession,
@@ -111,6 +112,24 @@ class MainWindow(QMainWindow):
         self.message_manager.log_message.connect(self.log_manager.log_message)
         self.message_manager.send_message.connect(self._queue_and_send_uds)
         
+        # Initialize automation manager (must be after UI setup)
+        self.automation_manager = AutomationManager(
+            automation_table    = self.ui.tableWidget_automation,
+            add_button          = self.ui.pushButton_add_test,
+            edit_button         = self.ui.pushButton_edit_test,
+            delete_button       = self.ui.pushButton_delete_test,
+            import_button       = self.ui.pushButton_import_tests,
+            export_button       = self.ui.pushButton_export_tests,
+            run_sequence_button = self.ui.pushButton_run_sequence,
+            clear_results_button= self.ui.pushButton_clear_results,
+            is_connected_callback = self.connection_manager.is_device_connected,
+            is_busy_callback    = lambda: self.is_sending_busy or self.is_worker_busy or len(self.send_queue) > 0
+        )
+        
+        # Connect automation_manager signals
+        self.automation_manager.log_message.connect(self.log_manager.log_message)
+        self.automation_manager.send_message.connect(self._queue_and_send_uds)
+        
         # Set auto-scroll checkbox initial state
         self.ui.checkBox_auto_scroll_log.setChecked(True)
         
@@ -119,6 +138,9 @@ class MainWindow(QMainWindow):
 
         # Load message library
         self.message_manager.load_messages()
+        
+        # Load automation tests
+        self.automation_manager.load_automation_tests()
         
         # Load last connection config if exists
         self.connection_manager.load_last_connection()
@@ -169,6 +191,9 @@ class MainWindow(QMainWindow):
         # Clear send queue and reset busy flags
         self.send_queue.clear()
         self.is_sending_busy = False
+        
+        # Clear automation pending tests queue
+        self.automation_manager.clear_pending_tests()
         
         # Cleanup worker thread
         WorkerThread.cleanup_thread(self.worker_thread)
@@ -342,6 +367,8 @@ class MainWindow(QMainWindow):
                 "error": f"Unexpected error: {e}"
             }
     
+    # ==================== Unified Message Sending Methods ====================
+
     def _on_send_finished(self, result: dict):
         """Handle send result (runs in main thread)."""
         self.ui.pushButton_send.setEnabled(True)
@@ -359,6 +386,9 @@ class MainWindow(QMainWindow):
                     self.log_warning(f"   Negative Response (NRC: 0x{data[2]:02X})")
                 else:
                     self.log_message(f"   Positive Response (Service: 0x{data[0]:02X})", "INFO")
+            
+            # Notify automation manager of response for validation
+            self.automation_manager.on_response_received(data)
         else:
             self.log_error(result["error"])
             
@@ -366,9 +396,7 @@ class MainWindow(QMainWindow):
             if result.get("fatal", False):
                 self.log_warning("Connection lost, disconnecting...")
                 self.connection_manager.disconnect()
-    
-    # ==================== Unified Message Sending Methods ====================
-    
+
     def _queue_and_send_uds(self, uds_bytes: bytes, description: str = "UDS Message"):
         """
         Queue UDS message for sending. If no send is in progress, send immediately.
@@ -451,6 +479,9 @@ class MainWindow(QMainWindow):
                     self.log_warning(f"   Negative Response (NRC: 0x{response[2]:02X})")
                 else:
                     self.log_message(f"   Positive Response (Service: 0x{response[0]:02X})", "INFO")
+            
+            # Notify automation manager of response for validation
+            self.automation_manager.on_response_received(response)
         else:
             self.log_error(f"Send failed: {result['error']}")
             # On error, clear the queue to prevent cascading failures

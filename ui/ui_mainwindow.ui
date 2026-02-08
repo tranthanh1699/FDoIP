@@ -425,6 +425,137 @@
         </item>
        </layout>
       </widget>
+      <widget class="QWidget" name="tab_automation">
+       <attribute name="title">
+        <string>Automation Tests</string>
+       </attribute>
+       <layout class="QVBoxLayout" name="verticalLayout_automation">
+        <item>
+         <widget class="QGroupBox" name="groupBox_automation_tests">
+          <property name="title">
+           <string>Automation Test Cases</string>
+          </property>
+          <layout class="QVBoxLayout" name="verticalLayout_auto_tests">
+           <item>
+            <widget class="QTableWidget" name="tableWidget_automation">
+             <property name="editTriggers">
+              <set>QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed</set>
+             </property>
+             <property name="selectionMode">
+              <enum>QAbstractItemView::SingleSelection</enum>
+             </property>
+             <property name="selectionBehavior">
+              <enum>QAbstractItemView::SelectRows</enum>
+             </property>
+             <property name="dragDropMode">
+              <enum>QAbstractItemView::InternalMove</enum>
+             </property>
+             <column>
+              <property name="text">
+               <string>Test</string>
+              </property>
+             </column>
+             <column>
+              <property name="text">
+               <string>Seq</string>
+              </property>
+             </column>
+             <column>
+              <property name="text">
+               <string>Message (Hex)</string>
+              </property>
+             </column>
+             <column>
+              <property name="text">
+               <string>Name</string>
+              </property>
+             </column>
+             <column>
+              <property name="text">
+               <string>Expected Response</string>
+              </property>
+             </column>
+             <column>
+              <property name="text">
+               <string>Result</string>
+              </property>
+             </column>
+            </widget>
+           </item>
+           <item>
+            <layout class="QHBoxLayout" name="horizontalLayout_auto_buttons">
+             <item>
+              <widget class="QPushButton" name="pushButton_add_test">
+               <property name="text">
+                <string>Add Test</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_edit_test">
+               <property name="text">
+                <string>Edit Test</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_delete_test">
+               <property name="text">
+                <string>Delete Test</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_import_tests">
+               <property name="text">
+                <string>Import JSON</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_export_tests">
+               <property name="text">
+                <string>Export JSON</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <spacer name="horizontalSpacer_auto">
+               <property name="orientation">
+                <enum>Qt::Horizontal</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>40</width>
+                 <height>20</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_clear_results">
+               <property name="text">
+                <string>Clear Results</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="pushButton_run_sequence">
+               <property name="styleSheet">
+                <string notr="true">QPushButton { background-color: #2196F3; color: white; font-weight: bold; }</string>
+               </property>
+               <property name="text">
+                <string>Run Test Sequence</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </item>
+          </layout>
+         </widget>
+        </item>
+       </layout>
+      </widget>
      </widget>
      <widget class="QGroupBox" name="groupBox_diagnostic">
       <property name="minimumSize">

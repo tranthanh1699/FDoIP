@@ -805,11 +805,19 @@ class MessageManager(QObject):
             self.log_message.emit("Cannot unlock security: Not connected", "ERROR")
             return
         
+        if self.is_busy():
+            self.log_message.emit("Cannot start security unlock: send operation in progress", "ERROR")
+            return
+        
+        # Get security level from combo box
         level_text = self.security_level_combo.currentText()
-        level = int(level_text.split()[-1])
+        try:
+            # Parse level from text like "Level 01" or "01"
+            parts = level_text.split()
+            level = int(parts[-1], 16) if parts[-1].startswith('0x') else int(parts[-1], 16)
+        except (ValueError, IndexError):
+            self.log_message.emit(f"Invalid security level format: {level_text}", "ERROR")
+            return
         
-        self.log_message.emit(f"Starting security access sequence for Level {level:02X}...", "INFO")
-        
-        seed_request = bytes([0x27, level])
-        self.send_message.emit(seed_request, f"Security Seed Request (27 {level:02X})")
-        self.log_message.emit("Security key calculation not implemented - seed will be displayed in log", "WARNING")
+        # Delegate to security manager (via signal)
+        self.log_message.emit(f"security_unlock_requested:{level:02X}", "INTERNAL")

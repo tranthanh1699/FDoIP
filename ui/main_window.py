@@ -19,6 +19,7 @@ from .log_manager import LogManager
 from .connection_manager import ConnectionManager
 from .message_manager import MessageManager
 from .automation_manager import AutomationManager
+from .security_manager import SecurityManager
 
 from fdoip import (
     DoIPSession,
@@ -111,6 +112,11 @@ class MainWindow(QMainWindow):
         # Connect message_manager signals
         self.message_manager.log_message.connect(self.log_manager.log_message)
         self.message_manager.send_message.connect(self._queue_and_send_uds)
+        
+        # Initialize security manager
+        self.security_manager = SecurityManager()
+        self.security_manager.log_message.connect(self._handle_security_log)
+        self.security_manager.send_message.connect(self._queue_and_send_uds)
         
         # Initialize automation manager (must be after UI setup)
         self.automation_manager = AutomationManager(
@@ -480,10 +486,21 @@ class MainWindow(QMainWindow):
                 else:
                     self.log_message(f"   Positive Response (Service: 0x{response[0]:02X})", "INFO")
             
+            # Check if this is security access response (service 0x67 = 0x27 + 0x40)
+            if len(response) >= 2 and response[0] == 0x67:
+                self.security_manager.handle_response(response)
+            # Also handle negative response for service 0x27
+            elif len(response) >= 3 and response[0] == 0x7F and response[1] == 0x27:
+                self.security_manager.handle_response(response)
+            
             # Notify automation manager of response for validation
             self.automation_manager.on_response_received(response)
         else:
             self.log_error(f"Send failed: {result['error']}")
+            
+            # Abort security flow if active
+            self.security_manager.abort_if_active()
+            
             # On error, clear the queue to prevent cascading failures
             if self.send_queue:
                 queue_size = len(self.send_queue)
@@ -498,6 +515,17 @@ class MainWindow(QMainWindow):
         
         # Process next message in queue (if any)
         self._process_send_queue()
+    
+    def _handle_security_log(self, message: str, msg_type: str):
+        """Handle log messages from security manager."""
+        # Check for internal signal to start security unlock
+        if msg_type == "INTERNAL" and message.startswith("security_unlock_requested:"):
+            level_hex = message.split(":")[1]
+            level = int(level_hex, 16)
+            self.security_manager.start_unlock(level)
+        else:
+            # Normal log message
+            self.log_manager.log_message(message, msg_type)
 
     def get_ui_data(self) -> uiData:
         """

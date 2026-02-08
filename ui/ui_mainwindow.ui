@@ -216,22 +216,17 @@
                  </item>
                  <item>
                   <property name="text">
-                   <string>Level 03</string>
-                  </property>
-                 </item>
-                 <item>
-                  <property name="text">
                    <string>Level 05</string>
                   </property>
                  </item>
                  <item>
                   <property name="text">
-                   <string>Level 07</string>
+                   <string>Level 19</string>
                   </property>
                  </item>
                  <item>
                   <property name="text">
-                   <string>Level 09</string>
+                   <string>Level 21</string>
                   </property>
                  </item>
                 </widget>
